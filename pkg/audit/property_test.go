@@ -190,8 +190,16 @@ func genValidMT940(rng *rand.Rand, numStmts, maxTx int, swiftBlocks, crlf, bom b
 	out.lineEnding = le
 	var lines []string
 
+	sharedIBAN := ""
+	sharedCcy := ""
+	runningAcrossPages := int64(0)
+	inOpenChain := false
+
 	for s := 0; s < numStmts; s++ {
 		ccy := ccys[rng.IntN(len(ccys))]
+		if inOpenChain {
+			ccy = sharedCcy
+		}
 		decs := baicodes.CurrencyDecimals(ccy)
 		out.decs = append(out.decs, decs)
 
@@ -199,18 +207,31 @@ func genValidMT940(rng *rand.Rand, numStmts, maxTx int, swiftBlocks, crlf, bom b
 			lines = append(lines, fmt.Sprintf("{1:F01TESTBANKXXXX000000%04d}{2:I940TESTBANKXXXXN}{4:", s+1))
 		}
 		lines = append(lines, fmt.Sprintf(":20:STMTREF%04d", s+1))
-		lines = append(lines, fmt.Sprintf(":25:IBAN9900%010d", rng.IntN(999999999)))
+		iban := fmt.Sprintf("IBAN9900%010d", rng.IntN(999999999))
+		if inOpenChain {
+			iban = sharedIBAN
+		}
+		lines = append(lines, fmt.Sprintf(":25:%s", iban))
 
-		openAmt := rng.Int64N(2_000_000) - 500_000
+		var openAmt int64
+		openTag := "60F"
+		if inOpenChain {
+			openTag = "60M"
+			openAmt = runningAcrossPages
+			lines = append(lines, fmt.Sprintf(":28C:00001/%03d", s+1))
+		} else {
+			sharedIBAN = iban
+			sharedCcy = ccy
+			openAmt = rng.Int64N(2_000_000) - 500_000
+			if swiftBlocks && numStmts > 1 {
+				lines = append(lines, fmt.Sprintf(":28C:00001/%03d", s+1))
+			}
+		}
 		openPol := "C"
 		openMag := openAmt
 		if openAmt < 0 {
 			openPol = "D"
 			openMag = -openAmt
-		}
-		openTag := "60F"
-		if swiftBlocks && numStmts > 1 && s > 0 && rng.IntN(2) == 0 {
-			openTag = "60M"
 		}
 		out.idxOpen = append(out.idxOpen, len(lines))
 		lines = append(lines, fmt.Sprintf(":%s:%s261207%s%s", openTag, openPol, ccy, formatMT940Signed(openMag, decs)))
@@ -250,8 +271,12 @@ func genValidMT940(rng *rand.Rand, numStmts, maxTx int, swiftBlocks, crlf, bom b
 			closeMag = -running
 		}
 		closeTag := "62F"
-		if swiftBlocks && s < numStmts-1 && rng.IntN(2) == 0 {
+		if swiftBlocks && s < numStmts-1 && (inOpenChain || (s == 0 && rng.IntN(2) == 0)) {
 			closeTag = "62M"
+			inOpenChain = true
+			runningAcrossPages = running
+		} else {
+			inOpenChain = false
 		}
 		out.idxClose = append(out.idxClose, len(lines))
 		lines = append(lines, fmt.Sprintf(":%s:%s261208%s%s", closeTag, closePol, ccy, formatMT940Signed(closeMag, decs)))

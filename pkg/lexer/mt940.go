@@ -82,24 +82,48 @@ func TokenizeMT940(r io.Reader) (*MT940Stream, error) {
 			continue
 		}
 
-		// SWIFT block trailer "-" or "-}" or "{5:...}".
-		if trimmed == "-" || trimmed == "-}" || strings.HasPrefix(trimmed, "-}{") {
+		// SWIFT FIN trailers start at column 1 ("-" or "-}"). Never split on indented "   -" inside :86:.
+		work := raw
+		isIndented := strings.HasPrefix(work, " ") || strings.HasPrefix(work, "\t")
+		if !isIndented {
+			if work == "-" || work == "-}" {
+				if curStmt != nil {
+					curStmt.Trailer = raw
+					flushStmt()
+				}
+				continue
+			}
+			if strings.HasPrefix(work, "-}{") {
+				if curStmt != nil {
+					curStmt.Trailer = "-}"
+					flushStmt()
+				}
+				work = strings.TrimSpace(work[2:])
+			}
+		}
+
+		// Standalone SWIFT block 5 trailer (e.g. "{5:{CHK:...}}") without starting a new block.
+		if !isIndented && strings.HasPrefix(work, "{5:") && !hasFINHeaderBlock(work) {
 			if curStmt != nil {
-				curStmt.Trailer = raw
-				flushStmt()
+				if curStmt.Trailer == "" {
+					curStmt.Trailer = work
+				} else {
+					curStmt.Trailer += "\n" + work
+				}
 			}
 			continue
 		}
 
-		// SWIFT block header lines before :20: (e.g. "{1:...}{2:...}{4:").
-		if strings.HasPrefix(trimmed, "{1:") || strings.HasPrefix(trimmed, "{2:") || strings.HasPrefix(trimmed, "{3:") || strings.HasPrefix(trimmed, "{4:") {
+		// SWIFT block header lines before :20: (e.g. "{1:...}{2:...}{4:" or "{5:...}{1:...}").
+		if !isIndented && hasFINHeaderBlock(work) {
 			if curStmt != nil && len(curStmt.Tags) > 0 {
 				flushStmt()
 			}
-			pendingHeader = append(pendingHeader, raw)
+			// Consume any leading {5:...} trailer attached before the next {1:/{2:/{3:/{4:.
+			pendingHeader = append(pendingHeader, work)
 			// Some feeds put {4::20:... on a single line; extract :tag: if present after "{4:".
-			if idx := strings.Index(raw, "{4:"); idx >= 0 {
-				rest := strings.TrimSpace(raw[idx+3:])
+			if idx := strings.Index(work, "{4:"); idx >= 0 {
+				rest := strings.TrimSpace(work[idx+3:])
 				if tag, val, ok := parseMT940TagStart(rest); ok {
 					curStmt = &MT940Statement{
 						Index:    len(stream.Statements) + 1,
@@ -176,7 +200,18 @@ func TokenizeMT940(r io.Reader) (*MT940Stream, error) {
 	return stream, nil
 }
 
-// parseMT940TagStart parses a line starting with ":XX:" or ":XXA:" (2 digits + optional uppercase letter).
+func hasFINHeaderBlock(s string) bool {
+	return strings.HasPrefix(s, "{1:") || strings.HasPrefix(s, "{2:") || strings.HasPrefix(s, "{3:") || strings.HasPrefix(s, "{4:") ||
+		(strings.HasPrefix(s, "{5:") && (strings.Contains(s, "{1:") || strings.Contains(s, "{2:") || strings.Contains(s, "{4:")))
+}
+
+var validMT940Tags = map[string]struct{}{
+	"20": {}, "21": {}, "25": {}, "25P": {}, "28C": {}, "34F": {}, "13D": {},
+	"60F": {}, "60M": {}, "61": {}, "62F": {}, "62M": {}, "64": {}, "65": {},
+	"86": {}, "90D": {}, "90C": {},
+}
+
+// parseMT940TagStart parses a column-1 line starting with a valid SWIFT Category-9 MT940/MT950/MT942 tag.
 func parseMT940TagStart(line string) (tag string, val string, ok bool) {
 	if len(line) < 4 || line[0] != ':' {
 		return "", "", false
@@ -185,10 +220,18 @@ func parseMT940TagStart(line string) (tag string, val string, ok bool) {
 		return "", "", false
 	}
 	if line[3] == ':' {
-		return line[1:3], line[4:], true
+		t := line[1:3]
+		if _, exists := validMT940Tags[t]; !exists {
+			return "", "", false
+		}
+		return t, line[4:], true
 	}
 	if len(line) >= 5 && line[3] >= 'A' && line[3] <= 'Z' && line[4] == ':' {
-		return line[1:4], line[5:], true
+		t := line[1:4]
+		if _, exists := validMT940Tags[t]; !exists {
+			return "", "", false
+		}
+		return t, line[5:], true
 	}
 	return "", "", false
 }

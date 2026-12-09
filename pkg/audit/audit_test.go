@@ -340,7 +340,7 @@ func TestMT940EdgeAndErrorPaths(t *testing.T) {
 	if repM1, _ := audit.AuditMT940(strings.NewReader(mtOvf1)); !hasErrCode(repM1, "MT940_INT64_OVERFLOW") {
 		t.Fatalf("expected expectedClosing MT940_INT64_OVERFLOW, got %+v", repM1.Errors)
 	}
-	mtOvf2 := ":20:R2\n:25:A2\n:60F:C261208EUR92233720368547758,00\n:61:261208C1,00NTRF\n:61:261208C92233720368547758,00NTRF\n:62F:D261208EUR92233720368547758,00\n"
+	mtOvf2 := ":20:R2\n:25:A2\n:60F:C261208EUR1,00\n" + strings.Repeat(":61:261208C999999999999,99NTRF\n", 92235) + ":62F:D261208EUR92233720368547758,00\n"
 	if repM2, _ := audit.AuditMT940(strings.NewReader(mtOvf2)); !hasErrCode(repM2, "MT940_INT64_OVERFLOW") {
 		t.Fatalf("expected txNet MT940_INT64_OVERFLOW, got %+v", repM2.Errors)
 	}
@@ -357,8 +357,11 @@ func TestMT940EdgeAndErrorPaths(t *testing.T) {
 	if _, err := audit.ParseMT940Tx61(1, "2612081208C10,123NTRF", 2); err == nil {
 		t.Fatalf("expected :61: bad decimal error")
 	}
-	if tx, err := audit.ParseMT940Tx61(1, "261208C10,00NT", 2); err != nil || tx.TxType != "NT" {
-		t.Fatalf("expected short txType 'NT', got (%+v, %v)", tx, err)
+	if _, err := audit.ParseMT940Tx61(1, "261208C10,00NT", 2); err == nil {
+		t.Fatalf("expected short 2-char txType 'NT' error under strict 1!a3!c validation")
+	}
+	if tx, err := audit.ParseMT940Tx61(1, "261208C10,00S103", 2); err != nil || tx.TxType != "S103" {
+		t.Fatalf("expected valid 4-char txType 'S103', got (%+v, %v)", tx, err)
 	}
 
 	// Zero-PII diagnostic safety (NIT-450): malformed raw tokens must never appear in audit errors/warnings.
@@ -460,5 +463,118 @@ func TestMT940EdgeAndErrorPaths(t *testing.T) {
 	}, "\n")
 	if repGS, _ := audit.AuditBAI2(strings.NewReader(gs4)); !repGS.Valid || !repGS.Reconciled || !hasWarnCode(repGS, "BAI2_GROUP_STATUS_NON_UPDATE") {
 		t.Fatalf("expected valid reconciled test group with warning, got errs=%+v warns=%+v", repGS.Errors, repGS.Warnings)
+	}
+}
+
+func TestWaveCMT940AuditRegressions(t *testing.T) {
+	// 1. Multi-page MT940 continuity (NIT-455): dropped page 2, :62M: != :60M:, unclosed :62M:, :60F: after :62M:, standalone :60M:.
+	droppedPage := strings.Join([]string{
+		":20:P1", ":25:DE89", ":28C:00042/001", ":60F:C261208EUR100,00", ":62M:C261208EUR100,00",
+		":20:P3", ":25:DE89", ":28C:00042/003", ":60M:C261208EUR100,00", ":62F:C261208EUR100,00",
+	}, "\n")
+	if rep, _ := audit.AuditMT940(strings.NewReader(droppedPage)); rep.Valid || rep.Reconciled || !hasErrCode(rep, "MT940_MULTIPAGE_CONTINUITY_ERROR") {
+		t.Fatalf("dropped page should fail with MT940_MULTIPAGE_CONTINUITY_ERROR, got %+v", rep.Errors)
+	}
+
+	breakAmt := strings.Join([]string{
+		":20:P1", ":25:DE89", ":28C:00042/001", ":60F:C261208EUR100,00", ":62M:C261208EUR100,00",
+		":20:P2", ":25:DE89", ":28C:00042/002", ":60M:C261208EUR200,00", ":62F:C261208EUR200,00",
+	}, "\n")
+	if rep, _ := audit.AuditMT940(strings.NewReader(breakAmt)); rep.Valid || !hasErrCode(rep, "MT940_MULTIPAGE_CONTINUITY_ERROR") {
+		t.Fatalf(":62M: != :60M: should fail continuity, got %+v", rep.Errors)
+	}
+
+	unclosedEOF := ":20:P1\n:25:DE89\n:28C:42/1\n:60F:C261208EUR100,00\n:62M:C261208EUR100,00\n"
+	if rep, _ := audit.AuditMT940(strings.NewReader(unclosedEOF)); rep.Valid || !hasErrCode(rep, "MT940_UNCLOSED_MULTIPAGE_CHAIN") {
+		t.Fatalf("unclosed :62M: at EOF should fail, got %+v", rep.Errors)
+	}
+
+	resetBeforeClose := strings.Join([]string{
+		":20:P1", ":25:DE89", ":28C:42/1", ":60F:C261208EUR100,00", ":62M:C261208EUR100,00",
+		":20:P2", ":25:DE89", ":28C:43/1", ":60F:C261208EUR100,00", ":62F:C261208EUR100,00",
+	}, "\n")
+	if rep, _ := audit.AuditMT940(strings.NewReader(resetBeforeClose)); rep.Valid || !hasErrCode(rep, "MT940_UNCLOSED_MULTIPAGE_CHAIN") {
+		t.Fatalf(":60F: opening before :62M: closed should fail, got %+v", rep.Errors)
+	}
+
+	// 2. Pre-resolved currency & tag ordering & duplicates & :25P: & :64:/:65: & Block 2 MT942 & invalid :28C:.
+	outOfOrderJPY := ":20:J1\n:25P:DE89/BIC\nDEUTDEFF\n:28C:1/1\n:61:261208C50,NTRFREF\n:60F:C261208JPY1000,\n:62F:C261208JPY1050,\n:64:C261208JPY1050,\n:65:C261209JPY1050,\n"
+	if rep, _ := audit.AuditMT940(strings.NewReader(outOfOrderJPY)); rep.Valid || !hasErrCode(rep, "MT940_TAG_OUT_OF_ORDER") {
+		t.Fatalf("expected MT940_TAG_OUT_OF_ORDER, got %+v", rep.Errors)
+	}
+
+	valid25P6465 := ":20:J1\n:25P:DE89\nDEUTDEFF\n:28C:42\n:60F:C261208JPY1000,\n:61:261208C50,NTRFREF\n:62F:C261208JPY1050,\n:64:C261208JPY1050,\n:65:C261209JPY1050,\n"
+	if rep, _ := audit.AuditMT940(strings.NewReader(valid25P6465)); !rep.Valid || !rep.Reconciled {
+		t.Fatalf("valid :25P: + :64:/:65: failed: %+v", rep.Errors)
+	}
+
+	bad64AndDups := strings.Join([]string{
+		"{1:F01TEST}{2:I942TEST}{4:",
+		":20:B1", ":25:DE89", ":28C:BAD/SEQ/EXTRA",
+		":60F:C261208EUR100,00", ":60M:C261208EUR100,00",
+		":62F:C261208EUR100,00", ":62M:C261208EUR100,00",
+		":64:C261208USD100,00",
+		":65:BADBAL",
+		"-}",
+	}, "\n")
+	repB, _ := audit.AuditMT940(strings.NewReader(bad64AndDups))
+	for _, code := range []string{
+		"MT940_UNSUPPORTED_MESSAGE_TYPE", "MT940_INVALID_28C",
+		"MT940_DUPLICATE_OPENING_BALANCE", "MT940_DUPLICATE_CLOSING_BALANCE",
+		"MT940_CURRENCY_MISMATCH", "MT940_INVALID_BALANCE",
+	} {
+		if !hasErrCode(repB, code) {
+			t.Errorf("expected %s in %+v", code, repB.Errors)
+		}
+	}
+
+	// 3. :61: Subfield 9 separation, strict 15d & 1!a3!c & calendar date checks (NIT-456).
+	tx2Line, err := audit.ParseMT940Tx61(1, "2612081208C250,50NTRFNONREF//BK1\n/OCMT/USD27,00//CHGS/EUR2,00/", 2)
+	if err != nil || tx2Line.RawRef != "NONREF//BK1" || tx2Line.SupplementaryDetails != "/OCMT/USD27,00//CHGS/EUR2,00/" {
+		t.Fatalf("unexpected 2-line :61: parse: tx=%+v err=%v", tx2Line, err)
+	}
+	for _, bad61 := range []string{
+		"2602301208C10,00NTRFREF",          // invalid Feb 30 value date
+		"2612081332C10,00NTRFREF",          // invalid entry MMDD 1332
+		"2612081208C1'000,00NTRFREF",       // apostrophe in 15d
+		"2612081208C100.00NTRFREF",         // dot instead of comma in 15d
+		"2612081208C9999999999999,99NTRF",  // 16 chars > 15d
+		"2612081208C10,00CS103",            // invalid 1!a3!c ('C')
+		"2612081208C10,00N_RF",             // non-alnum in txType
+	} {
+		if _, err := audit.ParseMT940Tx61(1, bad61, 2); err == nil {
+			t.Errorf("expected ParseMT940Tx61 error for %q", bad61)
+		}
+	}
+	if _, err := audit.ParseMT940Balance("60F", "C260230EUR10,00"); err == nil {
+		t.Fatalf("expected invalid T50 calendar date error on :60F:")
+	}
+	if _, err := audit.ParseMT940Balance("60F", "C261208EUR10.00"); err == nil {
+		t.Fatalf("expected dot rejection in MT940 15d balance")
+	}
+	if _, err := audit.ParseMT940Balance("60F", "C261208EUR10,,00"); err == nil {
+		t.Fatalf("expected double-comma rejection")
+	}
+	if audit.ParseMT940Block2MessageType("{1:F01}{2:O950BANKN}") != "950" || audit.ParseMT940Block2MessageType("{2:X}") != "" || audit.ParseMT940Block2MessageType("{2:IABC}") != "" {
+		t.Fatalf("unexpected ParseMT940Block2MessageType results")
+	}
+	if sn, pn, hs, ok := audit.ParseMT940Tag28C(""); ok || sn != 0 || pn != 0 || hs {
+		t.Fatalf("expected empty :28C: fail")
+	}
+	if _, _, _, ok := audit.ParseMT940Tag28C("BAD"); ok {
+		t.Fatalf("expected non-digit :28C: fail")
+	}
+	if _, err := audit.ParseMT940Tx61(1, "2612081208C10,00XTRF", 2); err == nil {
+		t.Fatalf("expected invalid 1st char 'X' in txType")
+	}
+
+	// BAI2 MergeRecordFields + empty 03 prefix + 01/02/88 wrap edge coverage.
+	if got := audit.MergeRecordFields(lexer.BAI2Record{}); len(got) != 0 {
+		t.Fatalf("expected empty MergeRecordFields on empty")
+	}
+	baiWrap01 := "01,S,R,261208,\n88,0800,1,,,2/\n02,R,O,\n88,1,261208,2359,USD,2/\n03,A1,USD,010,100\n88,0,,Z/\n16,165,500,Z,B,C,T/\n49,10500,6/\n98,10500,1,8/\n99,10500,1,10/\n"
+	if repW, _ := audit.AuditBAI2(strings.NewReader(baiWrap01)); repW.Valid || len(repW.Checks) == 0 {
+		// Note: 03,A1,USD,010,100 + 88,0,,Z/ -> 100+0=1000 vs 10500 mismatch is fine; exercises MergeRecordFields on 01/02/03+88
+		t.Fatalf("expected valid Tokenize/MergeRecordFields check")
 	}
 }

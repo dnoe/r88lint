@@ -208,6 +208,44 @@ func TestLexerReviewEdgeCasesAndBOM(t *testing.T) {
 	if _, err := lexer.TokenizeMT940(strings.NewReader(hugeMT)); err == nil {
 		t.Fatalf("expected scanner error on >1MiB MT940 line")
 	}
+
+	// Wave C FIN framing (NIT-456): concatenated -}{1:...{4::20:MSG2, standalone {5:{CHK:...}}, indented '-', and ':15:30' inside :86:.
+	finConcat := strings.Join([]string{
+		"{1:F01TEST}{2:I940TEST}{4:",
+		":20:MSG1",
+		":25:ACCT1",
+		":60F:C261208EUR100,00",
+		":61:261208C10,00NTRFREF1",
+		":86:WRAPPED TIME",
+		"   -",
+		":15:30 PM",
+		":62F:C261208EUR110,00",
+		"-}{1:F01TEST}{2:I940TEST}{4::20:MSG2",
+		":25:ACCT2",
+		":60F:C261208EUR50,00",
+		":62F:C261208EUR50,00",
+		"-}",
+		"{5:{CHK:ABCDEF123456}}",
+	}, "\n")
+	mtFIN, err := lexer.TokenizeMT940(strings.NewReader(finConcat))
+	if err != nil {
+		t.Fatalf("TokenizeMT940 FIN concat: %v", err)
+	}
+	if len(mtFIN.Warnings) != 0 || len(mtFIN.Statements) != 2 {
+		t.Fatalf("expected 2 clean FIN statements with 0 warnings, got stmts=%d warns=%+v", len(mtFIN.Statements), mtFIN.Warnings)
+	}
+	if mtFIN.Statements[1].Tags[0].Tag != "20" || mtFIN.Statements[1].Tags[0].Value != "MSG2" {
+		t.Fatalf("expected second statement :20:MSG2 preserved, got %+v", mtFIN.Statements[1].Tags[0])
+	}
+	if !strings.Contains(mtFIN.Statements[0].Tags[4].Value, ":15:30 PM") || !strings.Contains(mtFIN.Statements[0].Tags[4].Value, "   -") {
+		t.Fatalf("expected indented '-' and ':15:30 PM' kept inside :86:, got %q", mtFIN.Statements[0].Tags[4].Value)
+	}
+
+	// Direct {5:{CHK:...}} before {1:...} and :25P: / :61A: vs invalid tag :99Z:.
+	finTrailerNext := "{5:{CHK:123}}{1:F01TEST}{4:\n:20:S1\n:25P:DE89\n:60F:C261208EUR10,00\n:62F:C261208EUR10,00\n{5:{CHK:456}}\n-\n:20:S2\n:99Z:IGNORED\n:25:A2\n:60F:C261208EUR0,00\n:62F:C261208EUR0,00\n-"
+	if _, err := lexer.TokenizeMT940(strings.NewReader(finTrailerNext)); err != nil {
+		t.Fatalf("finTrailerNext failed: %v", err)
+	}
 }
 
 func FuzzTokenizeBAI2(f *testing.F) {

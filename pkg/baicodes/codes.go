@@ -753,3 +753,59 @@ func All() []Info {
 func Count() int {
 	return len(registry)
 }
+
+// DaysInMonth returns the Gregorian number of days in (year, month), or 0 for invalid months.
+func DaysInMonth(year, month int) int {
+	switch month {
+	case 1, 3, 5, 7, 8, 10, 12:
+		return 31
+	case 4, 6, 9, 11:
+		return 30
+	case 2:
+		if (year%4 == 0 && year%100 != 0) || (year%400 == 0) {
+			return 29
+		}
+		return 28
+	default:
+		return 0
+	}
+}
+
+// IsValidYYMMDD reports whether yymmdd is a 6-digit calendar date in 1900..2099
+// (using the 1969/2000 banking pivot: 70..99 -> 19xx, 00..69 -> 20xx).
+func IsValidYYMMDD(yymmdd string) bool {
+	if len(yymmdd) != 6 {
+		return false
+	}
+	for i := 0; i < 6; i++ {
+		if yymmdd[i] < '0' || yymmdd[i] > '9' {
+			return false
+		}
+	}
+	yy := int(yymmdd[0]-'0')*10 + int(yymmdd[1]-'0')
+	mm := int(yymmdd[2]-'0')*10 + int(yymmdd[3]-'0')
+	dd := int(yymmdd[4]-'0')*10 + int(yymmdd[5]-'0')
+	year := 2000 + yy
+	if yy >= 70 {
+		year = 1900 + yy
+	}
+	dim := DaysInMonth(year, mm)
+	return dim > 0 && dd >= 1 && dd <= dim
+}
+
+// IsValidMMDD reports whether mmdd is a syntactically valid MM/DD calendar pair
+// (allowing Feb 29 since MT940 :61: entry dates omit year).
+func IsValidMMDD(mmdd string) bool {
+	if len(mmdd) != 4 {
+		return false
+	}
+	for i := 0; i < 4; i++ {
+		if mmdd[i] < '0' || mmdd[i] > '9' {
+			return false
+		}
+	}
+	mm := int(mmdd[0]-'0')*10 + int(mmdd[1]-'0')
+	dd := int(mmdd[2]-'0')*10 + int(mmdd[3]-'0')
+	dim := DaysInMonth(2024, mm) // 2024 is leap year so 0229 is permitted at lexer/audit level
+	return dim > 0 && dd >= 1 && dd <= dim
+}

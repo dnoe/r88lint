@@ -242,4 +242,15 @@ func TestDictionaryInvariants(t *testing.T) {
 			t.Errorf("Lookup(%s) = (%+v, %v), want %+v", info.Code, got, ok, info)
 		}
 	}
+
+	// DaysInMonth, IsValidYYMMDD, IsValidMMDD
+	if DaysInMonth(2024, 2) != 29 || DaysInMonth(2025, 2) != 28 || DaysInMonth(2000, 2) != 29 || DaysInMonth(1900, 2) != 28 || DaysInMonth(2026, 4) != 30 || DaysInMonth(2026, 13) != 0 {
+		t.Fatalf("unexpected DaysInMonth results")
+	}
+	if !IsValidYYMMDD("240229") || IsValidYYMMDD("250229") || !IsValidYYMMDD("991231") || IsValidYYMMDD("261301") || IsValidYYMMDD("26010") || IsValidYYMMDD("26XX01") {
+		t.Fatalf("unexpected IsValidYYMMDD results")
+	}
+	if !IsValidMMDD("0229") || IsValidMMDD("0230") || IsValidMMDD("1301") || IsValidMMDD("12") || IsValidMMDD("12XX") {
+		t.Fatalf("unexpected IsValidMMDD results")
+	}
 }
