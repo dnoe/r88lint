@@ -54,6 +54,8 @@ func CurrencyDecimals(currency string) int {
 		return 0
 	case "BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND":
 		return 3
+	case "CLF", "UYW":
+		return 4
 	default:
 		return 2
 	}
@@ -675,31 +677,51 @@ var registry = map[string]Info{
 	"705": {Code: "705", Level: LevelStatus, Polarity: PolarityInfo, Category: "Loan", Description: "Payment Amount Due"},
 	"707": {Code: "707", Level: LevelStatus, Polarity: PolarityInfo, Category: "Loan", Description: "Principal Amount Past Due"},
 	"709": {Code: "709", Level: LevelStatus, Polarity: PolarityInfo, Category: "Loan", Description: "Interest Amount Past Due"},
-	"720": {Code: "720", Level: LevelSummary, Polarity: PolarityCredit, Category: "Loan", Description: "Total Loan Advances"},
-	"721": {Code: "721", Level: LevelDetail, Polarity: PolarityCredit, Category: "Loan", Description: "Loan Advance"},
-	"722": {Code: "722", Level: LevelDetail, Polarity: PolarityCredit, Category: "Loan", Description: "Loan Interest Payment"},
-	"723": {Code: "723", Level: LevelDetail, Polarity: PolarityDebit, Category: "Loan", Description: "Loan Principal Payment"},
-	"760": {Code: "760", Level: LevelSummary, Polarity: PolarityDebit, Category: "Loan", Description: "Total Loan Payments"},
+	"720": {Code: "720", Level: LevelSummary, Polarity: PolarityCredit, Category: "Loan", Description: "Total Loan Payment"},
+	"721": {Code: "721", Level: LevelDetail, Polarity: PolarityCredit, Category: "Loan", Description: "Amount Applied to Interest"},
+	"722": {Code: "722", Level: LevelDetail, Polarity: PolarityCredit, Category: "Loan", Description: "Amount Applied to Principal"},
+	"723": {Code: "723", Level: LevelDetail, Polarity: PolarityCredit, Category: "Loan", Description: "Amount Applied to Escrow"},
+	"724": {Code: "724", Level: LevelDetail, Polarity: PolarityCredit, Category: "Loan", Description: "Amount Applied to Late Charges"},
+	"725": {Code: "725", Level: LevelDetail, Polarity: PolarityCredit, Category: "Loan", Description: "Amount Applied to Buydown"},
+	"726": {Code: "726", Level: LevelDetail, Polarity: PolarityCredit, Category: "Loan", Description: "Amount Applied to Misc. Fees"},
+	"727": {Code: "727", Level: LevelDetail, Polarity: PolarityCredit, Category: "Loan", Description: "Amount Applied to Insurance"},
+	"728": {Code: "728", Level: LevelDetail, Polarity: PolarityCredit, Category: "Loan", Description: "Amount Applied to Service Charge"},
+	"760": {Code: "760", Level: LevelSummary, Polarity: PolarityDebit, Category: "Loan", Description: "Total Loan Disbursements"},
+	"761": {Code: "761", Level: LevelDetail, Polarity: PolarityDebit, Category: "Loan", Description: "Loan Disbursement"},
 	"890": {Code: "890", Level: LevelDetail, Polarity: PolarityInfo, Category: "Non-Monetary", Description: "Contains Non-Monetary Information"},
 }
 
 // Lookup returns the Info for a 3-digit BAI2 code.
-// Codes in the 900-999 range are recognized as bank-defined custom codes when not explicitly listed.
+// Codes in the 900-999 range follow ANSI X9.121 custom sub-ranges (900-919 Status,
+// 920-934 Credit Summary, 935-959 Credit Detail, 960-974 Debit Summary, 975-999 Debit Detail).
 func Lookup(code string) (Info, bool) {
 	c := strings.TrimSpace(code)
 	if info, ok := registry[c]; ok {
 		return info, true
 	}
 	if len(c) == 3 && c[0] == '9' && c[1] >= '0' && c[1] <= '9' && c[2] >= '0' && c[2] <= '9' {
-		pol := PolarityMixed
-		if c >= "900" && c <= "949" {
+		lvl := LevelDetail
+		pol := PolarityInfo
+		switch {
+		case c >= "900" && c <= "919":
+			lvl = LevelStatus
+			pol = PolarityInfo
+		case c >= "920" && c <= "934":
+			lvl = LevelSummary
 			pol = PolarityCredit
-		} else if c >= "950" && c <= "999" {
+		case c >= "935" && c <= "959":
+			lvl = LevelDetail
+			pol = PolarityCredit
+		case c >= "960" && c <= "974":
+			lvl = LevelSummary
+			pol = PolarityDebit
+		case c >= "975" && c <= "999":
+			lvl = LevelDetail
 			pol = PolarityDebit
 		}
 		return Info{
 			Code:        c,
-			Level:       LevelDetail,
+			Level:       lvl,
 			Polarity:    pol,
 			Category:    "Bank Custom",
 			Description: "Bank-Defined Custom Type Code (" + c + ")",

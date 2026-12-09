@@ -91,7 +91,10 @@ func TestBAI2HelpersAndConsumeFundsFields(t *testing.T) {
 		{"D_missing_cnt", []string{"D"}, 0, "D", 1, true},
 		{"D_bad_cnt", []string{"D", "abc", "10"}, 0, "D", 2, true},
 		{"D_trunc", []string{"D", "2", "10", "1"}, 0, "D", 4, true},
-		{"unknown", []string{"X", "BR"}, 0, "X", 1, false},
+		{"V_bad_date", []string{"V", "BADDATE", "0900"}, 0, "V", 3, true},
+		{"S_bad_amt", []string{"S", "10", "BAD", "30"}, 0, "S", 4, true},
+		{"D_bad_pair", []string{"D", "1", "1", "BADAMT"}, 0, "D", 4, true},
+		{"unknown", []string{"X", "BR"}, 0, "X", 1, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -100,6 +103,19 @@ func TestBAI2HelpersAndConsumeFundsFields(t *testing.T) {
 				t.Fatalf("got (%q,%d,%q), want (%q,%d,warn=%t)", ft, next, warn, tc.wantFT, tc.wantNext, tc.wantWarn)
 			}
 		})
+	}
+
+	if got := lexer.ContinuationPayload("   88,015,100,,Z"); got != "015,100,,Z" {
+		t.Fatalf("ContinuationPayload leading space got %q", got)
+	}
+	origMax := lexer.MaxStreamBytes
+	lexer.MaxStreamBytes = 16
+	defer func() { lexer.MaxStreamBytes = origMax }()
+	if _, err := lexer.TokenizeBAI2(strings.NewReader(strings.Repeat("A", 32))); err == nil {
+		t.Fatalf("expected MaxStreamBytes error from TokenizeBAI2")
+	}
+	if _, err := lexer.TokenizeMT940(strings.NewReader(strings.Repeat("A", 32))); err == nil {
+		t.Fatalf("expected MaxStreamBytes error from TokenizeMT940")
 	}
 }
 

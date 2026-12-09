@@ -36,9 +36,12 @@ type MT940Stream struct {
 
 // TokenizeMT940 reads SWIFT MT940 data (supporting {1:...}{4:...\n-} blocks or bare :20: streams).
 func TokenizeMT940(r io.Reader) (*MT940Stream, error) {
-	rawBytes, err := io.ReadAll(r)
+	rawBytes, err := io.ReadAll(io.LimitReader(r, MaxStreamBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("read mt940 stream: %w", err)
+	}
+	if int64(len(rawBytes)) > MaxStreamBytes {
+		return nil, fmt.Errorf("mt940 stream exceeds maximum size of %d bytes", MaxStreamBytes)
 	}
 	stream := &MT940Stream{
 		LineEnd: "\n",

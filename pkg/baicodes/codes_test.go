@@ -30,6 +30,17 @@ func TestDictionaryCoverageAndLookup(t *testing.T) {
 		{"400", PolarityDebit, LevelSummary},
 		{"475", PolarityDebit, LevelDetail},
 		{"698", PolarityDebit, LevelDetail},
+		{"720", PolarityCredit, LevelSummary},
+		{"721", PolarityCredit, LevelDetail},
+		{"722", PolarityCredit, LevelDetail},
+		{"723", PolarityCredit, LevelDetail},
+		{"760", PolarityDebit, LevelSummary},
+		{"761", PolarityDebit, LevelDetail},
+		{"910", PolarityInfo, LevelStatus},
+		{"930", PolarityCredit, LevelSummary},
+		{"955", PolarityCredit, LevelDetail},
+		{"965", PolarityDebit, LevelSummary},
+		{"985", PolarityDebit, LevelDetail},
 	}
 	for _, tc := range cases {
 		info, ok := Lookup(tc.code)
@@ -39,6 +50,9 @@ func TestDictionaryCoverageAndLookup(t *testing.T) {
 		if info.Polarity != tc.pol || info.Level != tc.lvl {
 			t.Fatalf("code %s got (%s,%s), want (%s,%s)", tc.code, info.Polarity, info.Level, tc.pol, tc.lvl)
 		}
+	}
+	if got := CurrencyDecimals("CLF"); got != 4 {
+		t.Fatalf("CurrencyDecimals(CLF) = %d, want 4", got)
 	}
 
 	customCr, ok := Lookup("925")

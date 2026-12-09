@@ -386,4 +386,79 @@ func TestMT940EdgeAndErrorPaths(t *testing.T) {
 			}
 		}
 	}
+
+	// Wave B regressions (NIT-452 & NIT-453):
+	// 1. Post-99 injected groups and illegal 49/98/99 continuations must fail closed.
+	post99 := strings.Join([]string{
+		"01,S,R,261208,0800,1,,,2/",
+		"02,R,O,1,261208,2359,USD,2/",
+		"03,A1,USD,010,10000,,Z/",
+		"49,10000,2/",
+		"98,10000,1,4/",
+		"99,10000,1,6/",
+		"02,R,O,1,261208,2359,USD,2/",
+		"03,INJ,USD,010,0,,Z/",
+		"16,165,9999999,Z,BR,CR,INJECTED/",
+		"49,9999999,3/",
+		"98,9999999,1,5/",
+	}, "\n")
+	if repP99, _ := audit.AuditBAI2(strings.NewReader(post99)); repP99.Valid || repP99.Reconciled || !hasErrCode(repP99, "BAI2_TRAILING_RECORDS_AFTER_99") {
+		t.Fatalf("expected post-99 failure, got %+v", repP99.Errors)
+	}
+	illTrailer := "01,S,R,261208,0800,1,,,2/\n02,R,O,1,261208,2359,USD,2/\n03,A1,USD,010,100,,Z/\n49,100,3/\n88,ILLEGAL/\n98,100,1,5/\n99,100,1,7/\n"
+	if repTr, _ := audit.AuditBAI2(strings.NewReader(illTrailer)); repTr.Valid || repTr.Reconciled || !hasErrCode(repTr, "BAI2_ILLEGAL_TRAILER_88") {
+		t.Fatalf("expected illegal trailer 88 failure, got %+v", repTr.Errors)
+	}
+
+	// 2. ZBA 03->88 empty funds_type preservation (NIT-452).
+	zba03 := strings.Join([]string{
+		"01,S,R,261208,0800,1,,,2/",
+		"02,R,O,1,261208,2359,USD,2/",
+		"03,ZBA001,USD,010,100000,,/",
+		"88,015,0,,/",
+		"16,575,100000,Z,B,C,SWEEP/",
+		"49,200000,4/",
+		"98,200000,1,6/",
+		"99,200000,1,8/",
+	}, "\n")
+	if repZ, _ := audit.AuditBAI2(strings.NewReader(zba03)); !repZ.Valid || !repZ.Reconciled || len(repZ.Warnings) != 0 {
+		t.Fatalf("expected ZBA 03->88 to reconcile cleanly with 0 warnings, got errs=%+v warns=%+v", repZ.Errors, repZ.Warnings)
+	}
+
+	// 3. Invalid 01 version, 02 group_status/modifier/currency, 03 detail level in 03 & summary/status in 16, negative 16, bad 16 funds, bad 03 prefix.
+	badMeta := strings.Join([]string{
+		"01,S,R,261208,0800,1,80,1,1/",
+		"02,R,O,9,261208,2359,BAD1,9/",
+		"03,A1,010,165,100,,X/",
+		"16,100,-50,X,B,C,WRONG LEVEL AND NEG AND BAD FUNDS/",
+		"16,XY,100,Z,B,C,BAD CODE/",
+		"49,50,4/",
+		"98,50,1,6/",
+		"99,50,1,8/",
+	}, "\n")
+	repBM, _ := audit.AuditBAI2(strings.NewReader(badMeta))
+	for _, code := range []string{
+		"BAI2_INVALID_VERSION", "BAI2_INVALID_GROUP_STATUS", "BAI2_INVALID_CURRENCY",
+		"BAI2_INVALID_AS_OF_MODIFIER", "BAI2_WRONG_CODE_LEVEL", "BAI2_NEGATIVE_16_AMOUNT",
+		"BAI2_INVALID_FUNDS_TYPE", "BAI2_INVALID_TYPE_CODE", "BAI2_03_SUMMARY_ERROR",
+	} {
+		if !hasErrCode(repBM, code) {
+			t.Errorf("expected %s in %+v", code, repBM.Errors)
+		}
+	}
+
+	// 4. Test group_status=4 warning & wrapped 16->88 D funds.
+	gs4 := strings.Join([]string{
+		"01,S,R,261208,0800,1,,,2/",
+		"02,R,O,4,261208,2359,JPY,2/",
+		"03,A1,JPY,010,1000,,Z/",
+		"16,165,500,D,2,1,250/",
+		"88,2,250,BR_WRAP,CR_WRAP,TXT/",
+		"49,1500,4/",
+		"98,1500,1,6/",
+		"99,1500,1,8/",
+	}, "\n")
+	if repGS, _ := audit.AuditBAI2(strings.NewReader(gs4)); !repGS.Valid || !repGS.Reconciled || !hasWarnCode(repGS, "BAI2_GROUP_STATUS_NON_UPDATE") {
+		t.Fatalf("expected valid reconciled test group with warning, got errs=%+v warns=%+v", repGS.Errors, repGS.Warnings)
+	}
 }

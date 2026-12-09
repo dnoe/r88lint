@@ -49,12 +49,18 @@ type BAI2Stream struct {
 	LineEnd  string
 }
 
+// MaxStreamBytes bounds TokenizeBAI2 and TokenizeMT940 memory usage for direct Go callers.
+var MaxStreamBytes int64 = 64 * 1024 * 1024
+
 // TokenizeBAI2 reads a BAI2 statement from r and returns a BAI2Stream.
 // It tolerates CRLF/LF endings and records missing '/' terminators as warnings.
 func TokenizeBAI2(r io.Reader) (*BAI2Stream, error) {
-	rawBytes, err := io.ReadAll(r)
+	rawBytes, err := io.ReadAll(io.LimitReader(r, MaxStreamBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("read bai2 stream: %w", err)
+	}
+	if int64(len(rawBytes)) > MaxStreamBytes {
+		return nil, fmt.Errorf("bai2 stream exceeds maximum size of %d bytes", MaxStreamBytes)
 	}
 	stream := &BAI2Stream{
 		LineEnd: "\n",
@@ -196,15 +202,28 @@ func SplitRecordFields(body string) []string {
 	return strings.Split(body, ",")
 }
 
-// ContinuationPayload strips the leading "88," (or "88") from a continuation line's body.
+// ContinuationPayload strips any leading whitespace and "88," (or "88") from a continuation line's body.
 func ContinuationPayload(body string) string {
-	if strings.HasPrefix(body, "88,") {
-		return body[3:]
+	b := strings.TrimLeft(body, " \t")
+	if strings.HasPrefix(b, "88,") {
+		return b[3:]
 	}
-	if strings.HasPrefix(body, "88") {
-		return strings.TrimPrefix(body[2:], ",")
+	if strings.HasPrefix(b, "88") {
+		return strings.TrimPrefix(b[2:], ",")
 	}
-	return body
+	return b
+}
+
+func isAllASCIIUint(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // ConsumeFundsFields advances idx past a BAI2 Funds Type field (if present) and its variable
@@ -220,30 +239,48 @@ func ConsumeFundsFields(fields []string, idx int) (string, int, string) {
 	case "", "0", "1", "2", "Z":
 		return ft, next, ""
 	case "V":
-		if next+2 <= len(fields) {
-			return ft, next + 2, ""
+		if next+2 > len(fields) {
+			return ft, len(fields), "funds type V expects value date and time"
 		}
-		return ft, len(fields), "funds type V expects value date and time"
+		vDate := strings.TrimSpace(fields[next])
+		vTime := strings.TrimSpace(fields[next+1])
+		if (vDate != "" && (!isAllASCIIUint(vDate) || len(vDate) != 6)) ||
+			(vTime != "" && (!isAllASCIIUint(vTime) || len(vTime) != 4)) {
+			return ft, next + 2, "invalid funds type V date/time format"
+		}
+		return ft, next + 2, ""
 	case "S":
-		if next+3 <= len(fields) {
-			return ft, next + 3, ""
+		if next+3 > len(fields) {
+			return ft, len(fields), "funds type S expects 3 availability amounts"
 		}
-		return ft, len(fields), "funds type S expects 3 availability amounts"
+		for k := 0; k < 3; k++ {
+			sub := strings.TrimSpace(fields[next+k])
+			if sub != "" && !isAllASCIIUint(sub) {
+				return ft, next + 3, "invalid funds type S availability amount"
+			}
+		}
+		return ft, next + 3, ""
 	case "D":
 		if next >= len(fields) {
 			return ft, len(fields), "funds type D expects distribution count"
 		}
 		cnt, err := strconv.Atoi(strings.TrimSpace(fields[next]))
-		if err != nil || cnt < 0 || cnt > 100 {
+		if err != nil || cnt < 0 || cnt > 100 || !isAllASCIIUint(strings.TrimSpace(fields[next])) {
 			return ft, next + 1, "invalid funds type D count"
 		}
 		next++
 		skip := cnt * 2
-		if next+skip <= len(fields) {
-			return ft, next + skip, ""
+		if next+skip > len(fields) {
+			return ft, len(fields), "funds type D availability pairs truncated"
 		}
-		return ft, len(fields), "funds type D availability pairs truncated"
+		for k := 0; k < skip; k++ {
+			sub := strings.TrimSpace(fields[next+k])
+			if sub != "" && !isAllASCIIUint(sub) {
+				return ft, next + skip, "invalid funds type D availability value"
+			}
+		}
+		return ft, next + skip, ""
 	default:
-		return ft, next, ""
+		return ft, next, "unrecognized BAI2 funds type"
 	}
 }
