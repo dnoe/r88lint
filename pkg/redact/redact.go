@@ -25,8 +25,9 @@ var (
 
 // Options configures deterministic redaction.
 type Options struct {
-	Seed        string
-	UnknownMode string // "" or "fail" (default, fail-closed) | "mask" (deterministically hash unknown records/tags)
+	Seed          string
+	RedactRouting bool   // when true, also masks public bank BICs and clearing routing numbers in XML formats
+	UnknownMode   string // "" or "fail" (default, fail-closed) | "mask" (deterministically hash unknown records/tags)
 }
 
 // Format identifies the statement format detected for redaction.
@@ -35,6 +36,7 @@ type Format string
 const (
 	FormatBAI2    Format = "bai2"
 	FormatMT940   Format = "mt940"
+	FormatPAIN001 Format = "pain.001"
 	FormatUnknown Format = "unknown"
 )
 
@@ -65,10 +67,17 @@ func SniffFormat(raw []byte) Format {
 		bytes.HasPrefix(trimmed, []byte(":20:")) {
 		return FormatMT940
 	}
-	// Secondary scan inside the first 2048 bytes for SWIFT MT940 or BAI2 headers.
+	// Secondary scan inside the first 2048 bytes for ISO 20022 pain.001, SWIFT MT940, or BAI2 headers.
 	head := trimmed
 	if len(head) > 2048 {
 		head = head[:2048]
+	}
+	if bytes.HasPrefix(trimmed, []byte("<")) {
+		upperHead := bytes.ToUpper(head)
+		if bytes.Contains(upperHead, []byte("PAIN.001.001.")) || bytes.Contains(upperHead, []byte("CSTMRCDTTRFINITN")) {
+			return FormatPAIN001
+		}
+		return FormatUnknown
 	}
 	if bytes.Contains(head, []byte("\n:20:")) ||
 		bytes.Contains(head, []byte("\r:20:")) ||
@@ -100,6 +109,8 @@ func RedactAuto(r io.Reader, w io.Writer, opts Options) (Format, error) {
 		return FormatMT940, RedactMT940(bytes.NewReader(raw), w, opts)
 	case FormatBAI2:
 		return FormatBAI2, RedactBAI2(bytes.NewReader(raw), w, opts)
+	case FormatPAIN001:
+		return FormatPAIN001, RedactPAIN001(bytes.NewReader(raw), w, opts)
 	default:
 		return FormatUnknown, ErrUnsupportedFormat
 	}

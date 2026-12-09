@@ -52,13 +52,13 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 }
 
 func printUsage(w io.Writer) {
-	fmt.Fprintln(w, `r88lint - Deterministic BAI2 & MT940 structural linter, checksum auditor & PII redactor
+	fmt.Fprintln(w, `r88lint - Deterministic BAI2, MT940 & pain.001 structural linter, checksum auditor & PII redactor
 
 Usage:
-  r88lint check [--json] [--format auto|bai2|mt940] <file|->
+  r88lint check [--json] [--format auto|bai2|mt940|pain.001] <file|->
   r88lint explain [--json] [--list] [<code>]
-  r88lint redact [--seed <salt>] [--format auto|bai2|mt940] [--unknown-tags fail|mask] [-o <out>] <file|->
-  r88lint preview [--json] [--format auto|bai2|mt940] <file|->
+  r88lint redact [--seed <salt>] [--format auto|bai2|mt940|pain.001] [--redact-routing] [--unknown-tags fail|mask] [-o <out>] <file|->
+  r88lint preview [--json] [--format auto|bai2|mt940|pain.001] <file|->
   r88lint version`)
 }
 
@@ -87,9 +87,12 @@ func readInput(path string, stdin io.Reader) ([]byte, error) {
 func auditAuto(raw []byte, format string) (*audit.Report, error) {
 	f := strings.ToLower(strings.TrimSpace(format))
 	if f == "" || f == "auto" {
-		if redact.SniffFormat(raw) == redact.FormatMT940 {
+		switch redact.SniffFormat(raw) {
+		case redact.FormatMT940:
 			f = "mt940"
-		} else {
+		case redact.FormatPAIN001:
+			f = "pain.001"
+		default:
 			f = "bai2"
 		}
 	}
@@ -98,8 +101,10 @@ func auditAuto(raw []byte, format string) (*audit.Report, error) {
 		return audit.AuditBAI2(bytes.NewReader(raw))
 	case "mt940":
 		return audit.AuditMT940(bytes.NewReader(raw))
+	case "pain.001", "pain001":
+		return audit.AuditPAIN001(bytes.NewReader(raw))
 	default:
-		return nil, fmt.Errorf("unsupported format %q (expected auto, bai2, or mt940)", format)
+		return nil, fmt.Errorf("unsupported format %q (expected auto, bai2, mt940, or pain.001)", format)
 	}
 }
 
@@ -205,7 +210,8 @@ func runRedact(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("redact", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	seed := fs.String("seed", "", "optional deterministic HMAC/SHA-256 redaction seed")
-	format := fs.String("format", "auto", "statement format: auto, bai2, mt940")
+	format := fs.String("format", "auto", "statement format: auto, bai2, mt940, pain.001")
+	redactRouting := fs.Bool("redact-routing", false, "also mask public BIC/ABA routing codes on XML formats")
 	unknownTags := fs.String("unknown-tags", "fail", "handling for unrecognized records/tags: fail, mask")
 	outPath := fs.String("o", "", "output file path (defaults to stdout)")
 	if err := fs.Parse(args); err != nil {
@@ -226,7 +232,7 @@ func runRedact(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 	var outBuf bytes.Buffer
-	opts := redact.Options{Seed: *seed, UnknownMode: mode}
+	opts := redact.Options{Seed: *seed, RedactRouting: *redactRouting, UnknownMode: mode}
 	switch strings.ToLower(strings.TrimSpace(*format)) {
 	case "", "auto":
 		_, err = redact.RedactAuto(bytes.NewReader(raw), &outBuf, opts)
@@ -234,8 +240,10 @@ func runRedact(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		err = redact.RedactBAI2(bytes.NewReader(raw), &outBuf, opts)
 	case "mt940":
 		err = redact.RedactMT940(bytes.NewReader(raw), &outBuf, opts)
+	case "pain.001", "pain001":
+		err = redact.RedactPAIN001(bytes.NewReader(raw), &outBuf, opts)
 	default:
-		fmt.Fprintf(stderr, "unsupported format %q (expected auto, bai2, or mt940)\n", *format)
+		fmt.Fprintf(stderr, "unsupported format %q (expected auto, bai2, mt940, or pain.001)\n", *format)
 		return 2
 	}
 	if err != nil {

@@ -1,0 +1,126 @@
+package iban_test
+
+import (
+	"testing"
+
+	"github.com/dnoe/r88lint/pkg/iban"
+)
+
+func TestValidateAndSynthesizeIBAN(t *testing.T) {
+	validIBANs := []string{
+		"DE89370400440532013000",
+		"GB29NWBK60161331926819",
+		"NL91ABNA0417164300",
+		"FR1420041010050500013M02606",
+		"SE4550000000058398257466",
+		"CH9300762011623852957",
+	}
+	for _, v := range validIBANs {
+		if !iban.IsValidIBAN(v) {
+			t.Fatalf("expected valid IBAN %s, got err=%v", v, iban.ValidateIBAN(v))
+		}
+		syn := iban.SyntheticIBAN(v, "seed-1")
+		if syn == v {
+			t.Fatalf("synthetic IBAN did not mask original")
+		}
+		if len(syn) != len(v) || syn[:2] != v[:2] || !iban.IsValidIBAN(syn) {
+			t.Fatalf("synthetic IBAN %s invalid for %s: err=%v", syn, v, iban.ValidateIBAN(syn))
+		}
+		if syn != iban.SyntheticIBAN(v, "seed-1") {
+			t.Fatalf("synthetic IBAN not deterministic")
+		}
+	}
+
+	if n, ok := iban.CountryLength("DE"); !ok || n != 22 {
+		t.Fatalf("expected DE length 22, got (%d,%v)", n, ok)
+	}
+	if _, ok := iban.CountryLength("ZZ"); ok {
+		t.Fatalf("unexpected registered length for ZZ")
+	}
+
+	// Unregistered country code with valid Mod-97 (18 chars)
+	chkZZ, err := iban.ComputeCheckDigits("ZZ", "00112233445566")
+	if err != nil {
+		t.Fatalf("ComputeCheckDigits ZZ: %v", err)
+	}
+	zzIBAN := "ZZ" + chkZZ + "00112233445566"
+	if !iban.IsValidIBAN(zzIBAN) {
+		t.Fatalf("expected valid unregistered-country IBAN %s", zzIBAN)
+	}
+	synZZ := iban.SyntheticIBAN(zzIBAN, "seed-1")
+	if !iban.IsValidIBAN(synZZ) || synZZ[:2] != "ZZ" || len(synZZ) != len(zzIBAN) {
+		t.Fatalf("unexpected synthetic ZZ IBAN %s", synZZ)
+	}
+	// Fallback on non-IBAN input
+	if synFallback := iban.SyntheticIBAN("12345", "seed-1"); !iban.IsValidIBAN(synFallback) || synFallback[:2] != "DE" {
+		t.Fatalf("expected valid DE fallback synthetic IBAN, got %s", synFallback)
+	}
+
+	invalidIBANs := []string{
+		"",
+		"SHORT",
+		"DE89 3704 0044 0532 0130 00",        // spaces forbidden in electronic format
+		"de89370400440532013000",             // lowercase
+		"1289370400440532013000",             // non-alpha country
+		"DEAA370400440532013000",             // non-digit check digits
+		"DE8937040044053201300!",             // punctuation
+		"DE893704004405320130",               // wrong length for DE (20 != 22)
+		"DE00370400440532013000",             // Mod-97 mismatch
+		"ZZ00" + "1234567890123456789012345678901", // 35 chars > 34
+	}
+	for _, bad := range invalidIBANs {
+		if iban.IsValidIBAN(bad) {
+			t.Errorf("expected invalid IBAN for len=%d", len(bad))
+		}
+	}
+
+	if _, err := iban.ComputeCheckDigits("1A", "123456789012"); err == nil {
+		t.Fatalf("expected bad country error")
+	}
+	if _, err := iban.ComputeCheckDigits("DE", "SHORT"); err == nil {
+		t.Fatalf("expected short BBAN error")
+	}
+	if _, err := iban.ComputeCheckDigits("DE", "12345678901234567!"); err == nil {
+		t.Fatalf("expected bad char BBAN error")
+	}
+}
+
+func TestValidateBICAndLEI(t *testing.T) {
+	for _, b := range []string{"DEUTDEFF", "DEUTDEFFXXX", "COBADEFF500", "CHASUS33"} {
+		if !iban.IsValidBIC(b) {
+			t.Fatalf("expected valid BIC %s", b)
+		}
+		syn := iban.SyntheticBIC(b, "s1")
+		if !iban.IsValidBIC(syn) || len(syn) != len(b) || syn[4:6] != b[4:6] || syn == b {
+			t.Fatalf("unexpected SyntheticBIC(%s) = %s", b, syn)
+		}
+	}
+	if synShort := iban.SyntheticBIC("BAD", "s1"); !iban.IsValidBIC(synShort) {
+		t.Fatalf("expected valid fallback SyntheticBIC, got %s", synShort)
+	}
+	for _, bad := range []string{"", "SHORT", "DEUT12FF", "deutdeff", "DEUTDE!F", "DEUTDEFFXX", "DEUTDEFFXX!"} {
+		if iban.IsValidBIC(bad) {
+			t.Errorf("expected invalid BIC %q", bad)
+		}
+	}
+
+	// Valid ISO 17442 LEI (5493001KJTIIGC8Y1R12 -> verify via Mod-97 generator)
+	base18 := "5493001KJTIIGC8Y1R"
+	// Find check digits 00..99 such that ValidateLEI passes:
+	found := ""
+	for d := 0; d < 100; d++ {
+		cand := base18 + string([]byte{byte('0' + d/10), byte('0' + d%10)})
+		if iban.ValidateLEI(cand) == nil {
+			found = cand
+			break
+		}
+	}
+	if found == "" {
+		t.Fatalf("failed to find valid Mod-97 LEI check digits")
+	}
+	for _, badLEI := range []string{"", "SHORT", "5493001kjtiigc8y1r12", base18 + "AA", base18 + "!", found[:19] + string([]byte{((found[19]-'0')+1)%10 + '0'})} {
+		if iban.ValidateLEI(badLEI) == nil {
+			t.Errorf("expected invalid LEI for %q", badLEI)
+		}
+	}
+}

@@ -574,7 +574,13 @@ func TestWaveCMT940AuditRegressions(t *testing.T) {
 	}
 	baiWrap01 := "01,S,R,261208,\n88,0800,1,,,2/\n02,R,O,\n88,1,261208,2359,USD,2/\n03,A1,USD,010,100\n88,0,,Z/\n16,165,500,Z,B,C,T/\n49,10500,6/\n98,10500,1,8/\n99,10500,1,10/\n"
 	if repW, _ := audit.AuditBAI2(strings.NewReader(baiWrap01)); repW.Valid || len(repW.Checks) == 0 {
-		// Note: 03,A1,USD,010,100 + 88,0,,Z/ -> 100+0=1000 vs 10500 mismatch is fine; exercises MergeRecordFields on 01/02/03+88
 		t.Fatalf("expected valid Tokenize/MergeRecordFields check")
+	}
+	for _, baiEdge := range []string{
+		"01,S,R,261208,0800,1,,,2/\n02,R,O,1,261208,2359,USD,2/\n03,A1/\n88,USD,010,100,,Z/\n49,100,3/\n98,100,1,5/\n99,100,1,7/\nAB,1/\n",
+		"01,S,R,261208,0800,1,,,2/\n02,R,O,1,261208,2359,USD,2/\n03,A1,USD,010/\n88,100,,Z/\n49,100,3/\n98,100,1,5/\n99,100,1,7/\n",
+		"01,S,R,261208,0800,1,,,2/\n02,R,O,1,261208,2359,USD,2/\n03,A1,USD,,010,100,0,X/\n88,015,100,,Z/\n49,200,3/\n98,200,1,5/\n99,200,1,7/\n",
+	} {
+		_, _ = audit.AuditBAI2(strings.NewReader(baiEdge))
 	}
 }

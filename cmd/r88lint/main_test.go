@@ -195,6 +195,17 @@ func TestCLISubcommands(t *testing.T) {
 		t.Fatalf("preview >1MiB line exit=%d, want 2", code)
 	}
 
+	// pain.001 check, redact, and preview via CLI
+	painXML := `<?xml version="1.0"?><Document xmlns="urn:iso:std:iso:20022:tech:xsd:pain.001.001.09"><CstmrCdtTrfInitn><GrpHdr><MsgId>M1</MsgId><CreDtTm>2026-12-09T10:00:00Z</CreDtTm><NbOfTxs>1</NbOfTxs><CtrlSum>10.00</CtrlSum><InitgPty><Nm>SECRET CO</Nm></InitgPty></GrpHdr><PmtInf><PmtInfId>P1</PmtInfId><PmtMtd>TRF</PmtMtd><ReqdExctnDt><Dt>2026-12-10</Dt></ReqdExctnDt><Dbtr><Nm>SECRET CO</Nm></Dbtr><DbtrAcct><Id><IBAN>DE89370400440532013000</IBAN></Id></DbtrAcct><CdtTrfTxInf><PmtId><EndToEndId>E2E-1</EndToEndId></PmtId><Amt><InstdAmt Ccy="EUR">10.00</InstdAmt></Amt><Cdtr><Nm>SECRET VENDOR</Nm></Cdtr><CdtrAcct><Id><IBAN>NL91ABNA0417164300</IBAN></Id></CdtrAcct></CdtTrfTxInf></PmtInf></CstmrCdtTrfInitn></Document>`
+	out.Reset()
+	if code := run([]string{"check", "-"}, strings.NewReader(painXML), &out, &errBuf); code != 0 || !strings.Contains(out.String(), "format=pain.001") {
+		t.Fatalf("check pain.001 failed (%d): %s %s", code, out.String(), errBuf.String())
+	}
+	out.Reset()
+	if code := run([]string{"redact", "--format", "pain.001", "--redact-routing", "-"}, strings.NewReader(painXML), &out, &errBuf); code != 0 || strings.Contains(out.String(), "SECRET") {
+		t.Fatalf("redact pain.001 failed (%d): %s %s", code, out.String(), errBuf.String())
+	}
+
 	// Max input size check (temporary low limit)
 	origMax := maxInputBytes
 	maxInputBytes = 32
