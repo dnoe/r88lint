@@ -102,11 +102,9 @@ func ParseImpliedMinorUnits(s string) (int64, error) {
 		raw = raw[:len(raw)-1]
 	} else if strings.HasSuffix(raw, "+") {
 		raw = raw[:len(raw)-1]
-	} else if strings.HasSuffix(raw, "+") {
-		raw = raw[:len(raw)-1]
 	}
 	if raw == "" {
-		return 0, fmt.Errorf("%w: %q", ErrInvalidAmount, s)
+		return 0, fmt.Errorf("%w: empty sign-only token", ErrInvalidAmount)
 	}
 	var acc uint64
 	const limitPos = uint64(math.MaxInt64)
@@ -114,7 +112,7 @@ func ParseImpliedMinorUnits(s string) (int64, error) {
 	for i := 0; i < len(raw); i++ {
 		c := raw[i]
 		if c < '0' || c > '9' {
-			return 0, fmt.Errorf("%w: %q", ErrInvalidAmount, s)
+			return 0, fmt.Errorf("%w: non-digit character in integer amount", ErrInvalidAmount)
 		}
 		d := uint64(c - '0')
 		if acc > (limitNeg-d)/10 {
@@ -158,18 +156,18 @@ func ParseDecimalMinorUnits(s string, decimals int) (int64, error) {
 	}
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return 0, fmt.Errorf("%w: %q", ErrInvalidAmount, s)
+		return 0, fmt.Errorf("%w: empty sign-only token", ErrInvalidAmount)
 	}
 
 	sepIdx := -1
 	for i := 0; i < len(raw); i++ {
 		if raw[i] == '.' || raw[i] == ',' {
 			if sepIdx != -1 {
-				return 0, fmt.Errorf("%w: multiple decimal separators in %q", ErrInvalidAmount, s)
+				return 0, fmt.Errorf("%w: multiple decimal separators", ErrInvalidAmount)
 			}
 			sepIdx = i
 		} else if raw[i] < '0' || raw[i] > '9' {
-			return 0, fmt.Errorf("%w: %q", ErrInvalidAmount, s)
+			return 0, fmt.Errorf("%w: invalid character in decimal amount", ErrInvalidAmount)
 		}
 	}
 
@@ -180,13 +178,13 @@ func ParseDecimalMinorUnits(s string, decimals int) (int64, error) {
 		fracPart = raw[sepIdx+1:]
 	}
 	if intPart == "" && fracPart == "" {
-		return 0, fmt.Errorf("%w: %q", ErrInvalidAmount, s)
+		return 0, fmt.Errorf("%w: missing digits around decimal separator", ErrInvalidAmount)
 	}
 	if len(fracPart) > decimals {
 		// Reject silent truncation unless trailing digits are all zero.
 		for i := decimals; i < len(fracPart); i++ {
 			if fracPart[i] != '0' {
-				return 0, fmt.Errorf("%w: precision exceeds %d decimals in %q", ErrInvalidAmount, decimals, s)
+				return 0, fmt.Errorf("%w: precision exceeds %d decimals", ErrInvalidAmount, decimals)
 			}
 		}
 		fracPart = fracPart[:decimals]

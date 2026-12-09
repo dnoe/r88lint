@@ -167,6 +167,17 @@ func TestCLISubcommands(t *testing.T) {
 	if code := run([]string{"redact", "--format", "bogus", jpm}, strings.NewReader(""), &out, &errBuf); code != 2 {
 		t.Fatalf("redact bad format exit=%d, want 2", code)
 	}
+	if code := run([]string{"redact", "--unknown-tags", "bogus", jpm}, strings.NewReader(""), &out, &errBuf); code != 2 {
+		t.Fatalf("redact bad --unknown-tags exit=%d, want 2", code)
+	}
+	if code := run([]string{"redact", "-"}, strings.NewReader("<Document><IBAN>SECRET_XML</IBAN></Document>"), &out, &errBuf); code != 1 {
+		t.Fatalf("redact XML fail-closed exit=%d, want 1", code)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"redact", "--unknown-tags", "mask", "-"}, strings.NewReader(":20:R1\n:25:IBAN1\n:60F:C261208EUR0,00\n:90D:MASKME\n:62F:C261208EUR0,00\n"), &out, &errBuf); code != 0 || strings.Contains(out.String(), "MASKME") || !strings.Contains(out.String(), ":90D:TAG_") {
+		t.Fatalf("redact --unknown-tags mask failed: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
 	huge := "16," + strings.Repeat("Z", 1024*1024+16) + "/\n"
 	if code := run([]string{"redact", "-"}, strings.NewReader(huge), &out, &errBuf); code != 1 {
 		t.Fatalf("redact >1MiB line exit=%d, want 1", code)

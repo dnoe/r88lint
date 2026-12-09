@@ -117,8 +117,28 @@ func TestSniffAndRedactEdgeCases(t *testing.T) {
 	if redact.SniffFormat([]byte("HEADER\n:60F:C261208EUR10,00")) != redact.FormatMT940 {
 		t.Fatalf("expected MT940 for \\n:60F:")
 	}
-	if redact.SniffFormat([]byte("random bytes")) != redact.FormatBAI2 {
-		t.Fatalf("expected fallback to BAI2")
+	if redact.SniffFormat([]byte("random bytes")) != redact.FormatUnknown {
+		t.Fatalf("expected FormatUnknown for unrecognized bytes")
+	}
+	if redact.SniffFormat([]byte("{2:I940CORPDEFFXXXXN}\n:20:S1\n:60M:C261208EUR10,00\n")) != redact.FormatMT940 {
+		t.Fatalf("expected FormatMT940 for {2: header")
+	}
+	if redact.SniffFormat([]byte("   \n01,SND,RCV,261208,0800,1,,,2/\n")) != redact.FormatBAI2 {
+		t.Fatalf("expected FormatBAI2 for 01,")
+	}
+	if redact.SniffFormat([]byte("<?xml version=\"1.0\"?><Document><BkToCstmrStmt/></Document>")) != redact.FormatUnknown {
+		t.Fatalf("expected FormatUnknown for XML")
+	}
+	for _, nonStmt := range []string{
+		"",
+		"random garbage WITH SECRET_IBAN_DE89",
+		"<?xml version=\"1.0\"?><Document><IBAN>SECRET_XML</IBAN></Document>",
+		"101 021000021 1210002482612080900A094101DEST                   ORIG\n",
+	} {
+		var failBuf bytes.Buffer
+		if fmtGot, err := redact.RedactAuto(strings.NewReader(nonStmt), &failBuf, redact.Options{}); !errors.Is(err, redact.ErrUnsupportedFormat) || fmtGot != redact.FormatUnknown || failBuf.Len() != 0 {
+			t.Fatalf("expected fail-closed ErrUnsupportedFormat with 0 bytes written, got fmt=%q err=%v out=%q", fmtGot, err, failBuf.String())
+		}
 	}
 
 	if _, err := redact.RedactAuto(errReader{}, &bytes.Buffer{}, redact.Options{}); err == nil {
@@ -255,8 +275,87 @@ func TestRedactReviewRegressionsAndFuzzCoverage(t *testing.T) {
 	if got := redact.SniffFormat([]byte("\xEF\xBB\xBF:20:REF\n:60F:C261208EUR10,00\n")); got != redact.FormatMT940 {
 		t.Fatalf("SniffFormat BOM MT940 got %q", got)
 	}
-	if got := redact.SniffFormat(append([]byte("   "), bytes.Repeat([]byte("A"), 600)...)); got != redact.FormatBAI2 {
-		t.Fatalf("SniffFormat >512 default got %q", got)
+	if got := redact.SniffFormat(append([]byte("   "), bytes.Repeat([]byte("A"), 600)...)); got != redact.FormatUnknown {
+		t.Fatalf("SniffFormat >512 random got %q, want unknown", got)
+	}
+	if got := redact.SniffFormat([]byte("PREAMBLE\n01,SND,RCV,261208,0800,1,,,2/\n")); got != redact.FormatBAI2 {
+		t.Fatalf("SniffFormat newline 01, got %q", got)
+	}
+	if got := redact.SniffFormat([]byte("PREAMBLE\r:20:S1\r\n:60M:C261208EUR10,00")); got != redact.FormatMT940 {
+		t.Fatalf("SniffFormat \\r:20:/\\n:60M: got %q", got)
+	}
+
+	// NIT-450: :25P:, unknown record/tag fail vs mask, invalid UnknownMode, empty streams, and 02/16->88 continuations.
+	mt25p := "{2:I940CORPDEFFXXXXN}\n{4:\n:20:REF99\n:25P:DE89370400440532013000\nDEUTDEFFXXX\n:60M:C261208EUR100,00\n:62M:C261208EUR100,00\n:64:C261208EUR100,00\n-}\n"
+	var mt25pOut bytes.Buffer
+	if fmtType, err := redact.RedactAuto(strings.NewReader(mt25p), &mt25pOut, redact.Options{Seed: "s"}); err != nil || fmtType != redact.FormatMT940 {
+		t.Fatalf("RedactAuto :25P: failed: fmt=%s err=%v", fmtType, err)
+	}
+	if strings.Contains(mt25pOut.String(), "DE89370400440532013000") || strings.Contains(mt25pOut.String(), "DEUTDEFFXXX") || !strings.Contains(mt25pOut.String(), ":25P:IBAN_") || !strings.Contains(mt25pOut.String(), "BIC_") {
+		t.Fatalf("unexpected :25P: redaction:\n%s", mt25pOut.String())
+	}
+
+	mtUnk := ":20:R1\n:25:DE89PRIVATE\n:60F:C261208EUR10,00\n:90D:SECRET_UNK_TAG\n:62F:C261208EUR10,00\n"
+	var unkFail bytes.Buffer
+	if err := redact.RedactMT940(strings.NewReader(mtUnk), &unkFail, redact.Options{}); !errors.Is(err, redact.ErrUnknownRecord) || unkFail.Len() != 0 {
+		t.Fatalf("expected ErrUnknownRecord in default fail mode, got err=%v out=%q", err, unkFail.String())
+	}
+	var unkMask bytes.Buffer
+	if err := redact.RedactMT940(strings.NewReader(mtUnk), &unkMask, redact.Options{UnknownMode: "mask"}); err != nil || strings.Contains(unkMask.String(), "SECRET_UNK_TAG") || !strings.Contains(unkMask.String(), ":90D:TAG_") {
+		t.Fatalf("unexpected mask mode output: err=%v out=%q", err, unkMask.String())
+	}
+	if err := redact.RedactMT940(strings.NewReader(mtUnk), &unkMask, redact.Options{UnknownMode: "bogus"}); err == nil {
+		t.Fatalf("expected invalid UnknownMode error")
+	}
+	if _, err := redact.RedactAuto(strings.NewReader(mtUnk), &unkMask, redact.Options{UnknownMode: "bogus"}); err == nil {
+		t.Fatalf("expected invalid UnknownMode error in RedactAuto")
+	}
+	if err := redact.RedactMT940(strings.NewReader("no tags at all\n"), &unkMask, redact.Options{}); !errors.Is(err, redact.ErrUnsupportedFormat) {
+		t.Fatalf("expected ErrUnsupportedFormat on empty MT940 statements, got %v", err)
+	}
+
+	baiUnk := "01,S,R,261208,0800,1,,,2/\n77,SECRET_CUSTOM,VAL2/\n99,0,1,3/\n"
+	var baiFail, baiMask bytes.Buffer
+	if err := redact.RedactBAI2(strings.NewReader(baiUnk), &baiFail, redact.Options{}); !errors.Is(err, redact.ErrUnknownRecord) || baiFail.Len() != 0 {
+		t.Fatalf("expected ErrUnknownRecord on BAI2 unknown record, got err=%v out=%q", err, baiFail.String())
+	}
+	if err := redact.RedactBAI2(strings.NewReader(baiUnk), &baiMask, redact.Options{UnknownMode: "mask"}); err != nil || strings.Contains(baiMask.String(), "SECRET_CUSTOM") || !strings.Contains(baiMask.String(), "UNK,UNK_") {
+		t.Fatalf("unexpected BAI2 mask output: err=%v out=%q", err, baiMask.String())
+	}
+	if err := redact.RedactBAI2(strings.NewReader(baiUnk), &baiMask, redact.Options{UnknownMode: "bogus"}); err == nil {
+		t.Fatalf("expected invalid UnknownMode error in RedactBAI2")
+	}
+	if err := redact.RedactBAI2(strings.NewReader("\n\n"), &baiMask, redact.Options{}); !errors.Is(err, redact.ErrUnsupportedFormat) {
+		t.Fatalf("expected ErrUnsupportedFormat on empty BAI2 records, got %v", err)
+	}
+
+	// Preserve 02->88 currency metadata and truncated 16 Funds-Type-D 88 availability continuations.
+	baiWrap := strings.Join([]string{
+		"01,JPMC_SECRET,CORP_SECRET,261208,0800,1,,,2/",
+		"02,CORP_SECRET,JPMC_SECRET/",
+		"88,1,261207,2359,JPY,2/",
+		"02,RCV2/",
+		"88,ORG2_SECRET,1,261207,2359,USD,BAD_META/",
+		"03,ACCT_SECRET,JPY,010,1000,,Z/",
+		"16,165,500,D,2,1,250/",
+		"88,2,250,BR_WRAP,CR_WRAP,TXT_WRAP/",
+		"49,1500,3/",
+		"98,1500,1,6/",
+		"98,0,0,2/",
+		"99,1500,2,10/",
+	}, "\n") + "\n"
+	var wrapOut bytes.Buffer
+	if err := redact.RedactBAI2(strings.NewReader(baiWrap), &wrapOut, redact.Options{Seed: "w"}); err != nil {
+		t.Fatalf("RedactBAI2 wrap: %v", err)
+	}
+	ws := wrapOut.String()
+	for _, leak := range []string{"JPMC_SECRET", "CORP_SECRET", "ORG2_SECRET", "BAD_META", "ACCT_SECRET", "BR_WRAP", "TXT_WRAP"} {
+		if strings.Contains(ws, leak) {
+			t.Fatalf("wrapped BAI2 leaked %q:\n%s", leak, ws)
+		}
+	}
+	if !strings.Contains(ws, "88,1,261207,2359,JPY,2/") || !strings.Contains(ws, "88,2,250,C01_") {
+		t.Fatalf("expected 02->88 JPY and 16->88 numeric D funds preserved:\n%s", ws)
 	}
 
 	// MT940: standalone {1: and {4: header lines, multi-statement missing '-' trailer,

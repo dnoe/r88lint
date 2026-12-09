@@ -360,4 +360,30 @@ func TestMT940EdgeAndErrorPaths(t *testing.T) {
 	if tx, err := audit.ParseMT940Tx61(1, "261208C10,00NT", 2); err != nil || tx.TxType != "NT" {
 		t.Fatalf("expected short txType 'NT', got (%+v, %v)", tx, err)
 	}
+
+	// Zero-PII diagnostic safety (NIT-450): malformed raw tokens must never appear in audit errors/warnings.
+	piiBAI := "01,S,R,261208,0800,1,,,2/\n02,R,O,1,261208,2359,USD,2/\n03,ACT_CANARY,USD,ABC_PII,100,,Z/\n16,JOHN_DOE_SSN_123456789,ACCT_9876543210/\n49,100,BAD49CNT/\n98,100,BAD98ACT,BAD98REC/\n99,100,BAD99GRP,BAD99REC/\n"
+	repPIIB, err := audit.AuditBAI2(strings.NewReader(piiBAI))
+	if err != nil {
+		t.Fatalf("AuditBAI2 pii: %v", err)
+	}
+	for _, iss := range append(repPIIB.Errors, repPIIB.Warnings...) {
+		for _, tok := range []string{"JOHN_DOE_SSN_123456789", "ACCT_9876543210", "BAD49CNT", "BAD98ACT", "BAD98REC", "BAD99GRP", "BAD99REC", "ABC_PII"} {
+			if strings.Contains(iss.Message, tok) {
+				t.Fatalf("BAI2 diagnostic echoed raw token %q in %q", tok, iss.Message)
+			}
+		}
+	}
+	piiMT := ":20:R1\n:25:A1\n:60F:Z999999XYZ10,00_SECRET_MT\n:61:999999C10,00NTRFREF\n:62F:C261208EUR10,00\n"
+	repPIIM, err := audit.AuditMT940(strings.NewReader(piiMT))
+	if err != nil {
+		t.Fatalf("AuditMT940 pii: %v", err)
+	}
+	for _, iss := range repPIIM.Errors {
+		for _, tok := range []string{"Z999999", "999999", "XYZ", "_SECRET_MT"} {
+			if strings.Contains(iss.Message, tok) {
+				t.Fatalf("MT940 diagnostic echoed raw token %q in %q", tok, iss.Message)
+			}
+		}
+	}
 }

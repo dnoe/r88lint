@@ -57,7 +57,7 @@ func printUsage(w io.Writer) {
 Usage:
   r88lint check [--json] [--format auto|bai2|mt940] <file|->
   r88lint explain [--json] [--list] [<code>]
-  r88lint redact [--seed <salt>] [--format auto|bai2|mt940] [-o <out>] <file|->
+  r88lint redact [--seed <salt>] [--format auto|bai2|mt940] [--unknown-tags fail|mask] [-o <out>] <file|->
   r88lint preview [--json] [--format auto|bai2|mt940] <file|->
   r88lint version`)
 }
@@ -206,8 +206,14 @@ func runRedact(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	seed := fs.String("seed", "", "optional deterministic HMAC/SHA-256 redaction seed")
 	format := fs.String("format", "auto", "statement format: auto, bai2, mt940")
+	unknownTags := fs.String("unknown-tags", "fail", "handling for unrecognized records/tags: fail, mask")
 	outPath := fs.String("o", "", "output file path (defaults to stdout)")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	mode := strings.ToLower(strings.TrimSpace(*unknownTags))
+	if mode != "" && mode != "fail" && mode != "mask" {
+		fmt.Fprintf(stderr, "unsupported --unknown-tags value %q (expected fail or mask)\n", *unknownTags)
 		return 2
 	}
 	path := "-"
@@ -220,7 +226,7 @@ func runRedact(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 	var outBuf bytes.Buffer
-	opts := redact.Options{Seed: *seed}
+	opts := redact.Options{Seed: *seed, UnknownMode: mode}
 	switch strings.ToLower(strings.TrimSpace(*format)) {
 	case "", "auto":
 		_, err = redact.RedactAuto(bytes.NewReader(raw), &outBuf, opts)

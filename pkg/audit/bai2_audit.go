@@ -209,7 +209,7 @@ func AuditBAI2Stream(stream *lexer.BAI2Stream) *Report {
 			}
 			for _, s := range summaries {
 				if _, ok := baicodes.Lookup(s.TypeCode); !ok && s.TypeCode != "" {
-					addWarn("BAI2_UNKNOWN_TYPE_CODE", rec.LineNum, "03", fmt.Sprintf("unrecognized BAI2 summary code %q", s.TypeCode))
+					addWarn("BAI2_UNKNOWN_TYPE_CODE", rec.LineNum, "03", fmt.Sprintf("unrecognized BAI2 summary code %q", safeTypeCode(s.TypeCode)))
 				} else if baicodes.IsCustomCode(s.TypeCode) {
 					addWarn("BAI2_CUSTOM_TYPE_CODE", rec.LineNum, "03", fmt.Sprintf("bank-defined custom BAI2 code %s", s.TypeCode))
 				}
@@ -236,7 +236,7 @@ func AuditBAI2Stream(stream *lexer.BAI2Stream) *Report {
 			}
 			tcode := strings.TrimSpace(rec.Fields[1])
 			if _, ok := baicodes.Lookup(tcode); !ok {
-				addWarn("BAI2_UNKNOWN_TYPE_CODE", rec.LineNum, "16", fmt.Sprintf("unrecognized BAI2 detail code %q", tcode))
+				addWarn("BAI2_UNKNOWN_TYPE_CODE", rec.LineNum, "16", fmt.Sprintf("unrecognized BAI2 detail code %q", safeTypeCode(tcode)))
 			} else if baicodes.IsCustomCode(tcode) {
 				addWarn("BAI2_CUSTOM_TYPE_CODE", rec.LineNum, "16", fmt.Sprintf("bank-defined custom BAI2 code %s", tcode))
 			}
@@ -268,7 +268,7 @@ func AuditBAI2Stream(stream *lexer.BAI2Stream) *Report {
 			}
 			trailerCount, cntErr := strconv.Atoi(strings.TrimSpace(rec.Fields[2]))
 			if cntErr != nil {
-				addErr("BAI2_INVALID_49_COUNT", rec.LineNum, "49", fmt.Sprintf("invalid 49 record count %q", rec.Fields[2]))
+				addErr("BAI2_INVALID_49_COUNT", rec.LineNum, "49", "invalid 49 record count")
 			}
 			diff, diffErr := baicodes.SafeSubInt64(accountRunningSum, trailerTotal)
 			if diffErr != nil {
@@ -331,11 +331,11 @@ func AuditBAI2Stream(stream *lexer.BAI2Stream) *Report {
 			}
 			trailerAccts, acctErr := strconv.Atoi(strings.TrimSpace(rec.Fields[2]))
 			if acctErr != nil {
-				addErr("BAI2_INVALID_98_ACCOUNTS", rec.LineNum, "98", fmt.Sprintf("invalid 98 account count %q", rec.Fields[2]))
+				addErr("BAI2_INVALID_98_ACCOUNTS", rec.LineNum, "98", "invalid 98 account count")
 			}
 			trailerRecs, recErr := strconv.Atoi(strings.TrimSpace(rec.Fields[3]))
 			if recErr != nil {
-				addErr("BAI2_INVALID_98_RECORDS", rec.LineNum, "98", fmt.Sprintf("invalid 98 record count %q", rec.Fields[3]))
+				addErr("BAI2_INVALID_98_RECORDS", rec.LineNum, "98", "invalid 98 record count")
 			}
 			diff, diffErr := baicodes.SafeSubInt64(groupControlSum, trailerTotal)
 			if diffErr != nil {
@@ -406,11 +406,11 @@ func AuditBAI2Stream(stream *lexer.BAI2Stream) *Report {
 			}
 			trailerGroups, grpErr := strconv.Atoi(strings.TrimSpace(rec.Fields[2]))
 			if grpErr != nil {
-				addErr("BAI2_INVALID_99_GROUPS", rec.LineNum, "99", fmt.Sprintf("invalid 99 group count %q", rec.Fields[2]))
+				addErr("BAI2_INVALID_99_GROUPS", rec.LineNum, "99", "invalid 99 group count")
 			}
 			trailerRecs, recErr := strconv.Atoi(strings.TrimSpace(rec.Fields[3]))
 			if recErr != nil {
-				addErr("BAI2_INVALID_99_RECORDS", rec.LineNum, "99", fmt.Sprintf("invalid 99 record count %q", rec.Fields[3]))
+				addErr("BAI2_INVALID_99_RECORDS", rec.LineNum, "99", "invalid 99 record count")
 			}
 			diff, diffErr := baicodes.SafeSubInt64(fileControlSum, trailerTotal)
 			if diffErr != nil {
@@ -493,19 +493,19 @@ func Extract03Summaries(rec lexer.BAI2Record) ([]BAI2SummaryItem, []string, []st
 			continue
 		}
 		if idx+1 >= len(fields) {
-			errs = append(errs, fmt.Sprintf("truncated 03 summary triplet starting at type code %q", tcode))
+			errs = append(errs, fmt.Sprintf("truncated 03 summary triplet for code %q", safeTypeCode(tcode)))
 			break
 		}
 		amt, err := baicodes.ParseImpliedMinorUnits(fields[idx+1])
 		if err != nil {
-			errs = append(errs, fmt.Sprintf("invalid 03 summary amount for code %s: %v", tcode, err))
+			errs = append(errs, fmt.Sprintf("invalid 03 summary amount for code %s: %v", safeTypeCode(tcode), err))
 			break
 		}
 		var itemCnt int64
 		if idx+2 < len(fields) && strings.TrimSpace(fields[idx+2]) != "" {
 			itemCnt, err = strconv.ParseInt(strings.TrimSpace(fields[idx+2]), 10, 64)
 			if err != nil {
-				warns = append(warns, fmt.Sprintf("non-integer item count %q for 03 summary code %s", fields[idx+2], tcode))
+				warns = append(warns, fmt.Sprintf("non-integer item count for 03 summary code %s", safeTypeCode(tcode)))
 			}
 		}
 		nextIdx := idx + 3
@@ -546,4 +546,12 @@ func Merge03Fields(rec lexer.BAI2Record) []string {
 		prevBody = strings.TrimRight(cont.Body, " \t")
 	}
 	return merged
+}
+
+func safeTypeCode(code string) string {
+	c := strings.TrimSpace(code)
+	if len(c) == 3 && c[0] >= '0' && c[0] <= '9' && c[1] >= '0' && c[1] <= '9' && c[2] >= '0' && c[2] <= '9' {
+		return c
+	}
+	return "?"
 }

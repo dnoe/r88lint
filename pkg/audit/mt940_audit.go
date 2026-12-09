@@ -275,15 +275,15 @@ func ParseMT940Balance(tag, val string) (*MT940Balance, error) {
 	}
 	pol := string(firstLine[0])
 	if pol != "C" && pol != "D" {
-		return nil, fmt.Errorf("invalid polarity %q", pol)
+		return nil, fmt.Errorf("invalid balance polarity")
 	}
 	dateStr := firstLine[1:7]
 	if !isAllDigits(dateStr) {
-		return nil, fmt.Errorf("invalid YYMMDD date %q", dateStr)
+		return nil, fmt.Errorf("invalid balance YYMMDD date")
 	}
 	ccy := strings.ToUpper(firstLine[7:10])
 	if !isAllUpperLetters(ccy) {
-		return nil, fmt.Errorf("invalid ISO currency code %q", ccy)
+		return nil, fmt.Errorf("invalid ISO currency code")
 	}
 	amtRaw := strings.TrimSpace(firstLine[10:])
 	decs := baicodes.CurrencyDecimals(ccy)
@@ -317,7 +317,7 @@ func ParseMT940Tx61(lineNum int, val string, decimals int) (*MT940Tx61, error) {
 	}
 	valDate := line[:6]
 	if !isAllDigits(valDate) {
-		return nil, fmt.Errorf("invalid :61: value date %q", valDate)
+		return nil, fmt.Errorf("invalid :61: value date")
 	}
 	pos := 6
 
