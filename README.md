@@ -11,7 +11,9 @@ Zero-dependency, zero-float (`int64` minor units) structural linter, mathematica
 * **Checksum-preserving PII redaction:** Masks account numbers, sender/receiver IDs, bank/customer references, and `Record 88`/`:86:` narratives deterministically while keeping column-80 limits and control totals 100% valid.
 * **165+ BAI2 codes:** Built-in `explain` dictionary covering status (`010`–`079`), credit (`100`–`399`), debit (`400`–`699`), loan (`700`–`899`), and custom (`900`–`999`) codes.
 
-> Looking for full `Record 88` / `:86:` bank-specific key-value extraction, ISO 20022 `camt.053.001.02/.08`, NACHA ACH normalization, or hosted JSON/CSV/NDJSON APIs? Visit **[record88.dev](https://record88.dev)**.
+> Looking for full `Record 88` / `:86:` bank-specific key-value extraction, ISO 20022 `camt.053.001.02/.08`, `pain.001` generation, or NACHA ACH parsing?
+>
+> **[record88.dev](https://record88.dev)** · **[Live Workbench](https://record88.dev/#workbench)** · **[Docs Hub](https://record88.dev/docs)** · **[LLMs.txt](https://record88.dev/llms.txt)**
 
 ---
 
@@ -53,6 +55,18 @@ r88lint redact --format auto statement.bai | r88lint check -
 # High-level structural summary (no transaction payloads or PII)
 r88lint preview --json --format auto statement.bai
 ```
+
+---
+
+## Protocol Reference Guides (`record88.dev/docs`)
+
+- [BAI2 & Record 88 Multi-Bank Dialects](https://record88.dev/docs/bai2-record-88-parsing)
+- [ISO 20022 `camt.053.001.02` & `.08` Migration Guide](https://record88.dev/docs/iso-20022-camt053-migration)
+- [ISO 20022 `pain.001` Payment File Compiler](https://record88.dev/docs/iso-20022-pain001-generator)
+- [SWIFT MT940 & SEPA Field `:86:` Reconciliation](https://record88.dev/docs/mt940-sepa-86-reconciliation)
+- [NACHA ACH Parsing & ABA Mod-10 Validation](https://record88.dev/docs/nacha-ach-aba-mod10-validation)
+- [Zero-Float `int64` Treasury Ledger & Idempotency](https://record88.dev/docs/int64-reconciliation-idempotency)
+- [Full Documentation Index](https://record88.dev/docs) · [LLMs.txt](https://record88.dev/llms.txt)
 
 ---
 
