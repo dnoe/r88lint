@@ -19,6 +19,12 @@ Zero-dependency, zero-float (`int64` minor units) structural linter, mathematica
 
 ## Install
 
+### Homebrew (macOS / Linux)
+
+```bash
+brew install dnoe/tap/r88lint
+```
+
 ### Prebuilt Static Binaries
 
 Download standalone `CGO_ENABLED=0` archives (`linux`, `darwin`, `windows` for `amd64` and `arm64`) and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/dnoe/r88lint/releases):
@@ -60,6 +66,7 @@ r88lint preview --json --format auto statement.bai
 
 ## Protocol Reference Guides (`record88.dev/docs`)
 
+- [Record88 vs. Modern Treasury, Plaid & Fivetran](https://record88.dev/docs/record88-vs-modern-treasury-plaid-bank-files)
 - [BAI2 & Record 88 Multi-Bank Dialects](https://record88.dev/docs/bai2-record-88-parsing)
 - [ISO 20022 `camt.053.001.02` & `.08` Migration Guide](https://record88.dev/docs/iso-20022-camt053-migration)
 - [ISO 20022 `pain.001` Payment File Compiler](https://record88.dev/docs/iso-20022-pain001-generator)
@@ -67,6 +74,14 @@ r88lint preview --json --format auto statement.bai
 - [NACHA ACH Parsing & ABA Mod-10 Validation](https://record88.dev/docs/nacha-ach-aba-mod10-validation)
 - [Zero-Float `int64` Treasury Ledger & Idempotency](https://record88.dev/docs/int64-reconciliation-idempotency)
 - [Full Documentation Index](https://record88.dev/docs) · [LLMs.txt](https://record88.dev/llms.txt)
+
+## Free Local CLI (`r88lint`) vs. Hosted Treasury API (`record88.dev`)
+
+| Capability | `r88lint` (MIT CLI / Library, `$0`) | `record88.dev` Hosted API |
+| --- | --- | --- |
+| Best for | Offline BAI2 / MT940 checksum auditing, BAI2 type-code lookup & checksum-preserving PII redaction in CI | Production bank file normalization (`JSON`/`CSV`/`NDJSON`) and outbound `pain.001` / Positive Pay / ACH compilation |
+| Supported Formats | Local `check`, `explain`, `redact` & `preview` for BAI2 / MT940 | Inbound BAI2 Record 88, MT940 `:86:`, ISO 20022 `camt.053`, NACHA ACH; outbound `pain.001`, 6+ Positive Pay dialects & ACH (`/v1/parse`, `/v1/compile`) |
+| Pricing & OEM Rights | `$0` (MIT open source) | `$0/mo` Sandbox (100 files/mo, 256 KiB); `$39/mo` (`$390/yr`) Starter (1,000 files); `$149/mo` (`$1,490/yr`) Treasury (15,000 files); `$349/mo` (`$3,490/yr`) Platform/OEM (100,000 files, `$0` per end-customer account) |
 
 ---
 
