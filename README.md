@@ -64,6 +64,43 @@ r88lint preview --json --format auto statement.bai
 
 ---
 
+## GitHub Action (Offline CI/CD)
+
+Audit BAI2, SWIFT MT940, and ISO 20022 `pain.001` fixtures directly in pull requests — **100% offline** in the GitHub runner using a SHA-256 verified static binary (no API keys, no network egress, zero financial statement data leaves your runner).
+
+```yaml
+name: Audit Bank Statements
+on: [pull_request]
+
+jobs:
+  r88lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify BAI2, MT940 & pain.001 fixtures
+        uses: dnoe/r88lint@v0
+        with:
+          files: |
+            fixtures/**/*.bai
+            fixtures/**/*.sta
+            fixtures/**/*.xml
+          format: auto
+```
+
+Failed statements emit line-accurate GitHub PR `::error file=...,line=...::` annotations and a Markdown status table in the Job Summary (`GITHUB_STEP_SUMMARY`).
+
+| Input | Default | Description |
+| --- | --- | --- |
+| `files` | *(required)* | Newline- or space-separated file paths, directories, or glob patterns of BAI2, MT940, or `pain.001` files. |
+| `format` | `auto` | Statement format: `auto`, `bai2`, `mt940`, or `pain.001`. |
+| `extra-args` | `""` | Additional CLI flags passed to `r88lint check`. |
+| `version` | `latest` | Release tag (e.g. `v0.1.0`), `latest`, or `source`. |
+
+**Outputs:** `checked` (number of files audited) and `failed` (number of failing files).
+
+---
+
 ## Protocol Reference Guides (`record88.dev/docs`)
 
 - [Record88 vs. Modern Treasury, Plaid & Fivetran](https://record88.dev/docs/record88-vs-modern-treasury-plaid-bank-files)
@@ -75,9 +112,9 @@ r88lint preview --json --format auto statement.bai
 - [Zero-Float `int64` Treasury Ledger & Idempotency](https://record88.dev/docs/int64-reconciliation-idempotency)
 - [Full Documentation Index](https://record88.dev/docs) · [LLMs.txt](https://record88.dev/llms.txt)
 
-## Free Local CLI (`r88lint`) vs. Hosted Treasury API (`record88.dev`)
+## Offline CLI & Action vs. Hosted Production API (`record88.dev`)
 
-| Capability | `r88lint` (MIT CLI / Library, `$0`) | `record88.dev` Hosted API |
+| Capability | `r88lint` (MIT CLI / Action / Library, `$0`) | `record88.dev` Hosted API |
 | --- | --- | --- |
 | Best for | Offline BAI2 / MT940 checksum auditing, BAI2 type-code lookup & checksum-preserving PII redaction in CI | Production bank file normalization (`JSON`/`CSV`/`NDJSON`) and outbound `pain.001` / Positive Pay / ACH compilation |
 | Supported Formats | Local `check`, `explain`, `redact` & `preview` for BAI2 / MT940 | Inbound BAI2 Record 88, MT940 `:86:`, ISO 20022 `camt.053`, NACHA ACH; outbound `pain.001`, 6+ Positive Pay dialects & ACH (`/v1/parse`, `/v1/compile`) |
@@ -113,3 +150,19 @@ go vet ./...
 go test -count=1 -race -coverprofile=coverage.out ./...
 go test -bench=. -benchmem ./...
 ```
+
+---
+
+## Composable Webhook Pipeline & Related Tools
+
+Pair [`record88.dev`](https://record88.dev) webhooks and treasury pipelines with companion `isomerica.net` webhook mix-ins:
+
+- **Filter & Deduplicate:** [`sievehook.dev`](https://sievehook.dev) / [`sievelint`](https://github.com/dnoe/sievelint) — zero-float webhook filter AST evaluation and composite JSONPath deduplication.
+- **Transform & Fan-Out:** [`maphook.dev`](https://maphook.dev) / [`maplint`](https://github.com/dnoe/maplint) — zero-float schema mapping, `1 → N` envelope splitting, crosswalk lookups, and multi-format rendering.
+- **Durable Delivery & Replay:** [`spoolhook.dev`](https://spoolhook.dev) / `spoolctl` — durable webhook queuing, exponential backoff, and dead-letter replay.
+
+Part of the [`isomerica.net`](https://isomerica.net) suite of deterministic protocol & document parsers:
+
+- **Supply Chain & EDI:** [`x12hook.dev`](https://x12hook.dev) · [`edifacthook.dev`](https://edifacthook.dev) · [`cxmlhook.dev`](https://cxmlhook.dev) · [`cargohook.dev`](https://cargohook.dev) · [`as2hook.dev`](https://as2hook.dev)
+- **Legal & E-Invoicing:** [`ledeshook.dev`](https://ledeshook.dev) · [`zughook.dev`](https://zughook.dev)
+- **Project Controls & EV Charging:** [`xerhook.dev`](https://xerhook.dev) · [`ocpphook.dev`](https://ocpphook.dev)

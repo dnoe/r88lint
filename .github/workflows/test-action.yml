@@ -1,0 +1,56 @@
+name: Test Action
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+jobs:
+  test-source:
+    name: Test Action (source build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+
+      - name: Audit sample BAI2 & MT940 statements
+        id: check
+        uses: ./
+        with:
+          files: |
+            testdata/01_bai2_jpm_valid.bai
+            testdata/09_mt940_sepa_valid.sta
+          format: auto
+          version: source
+
+      - name: Verify action outputs
+        run: |
+          test "${{ steps.check.outputs.checked }}" -eq 2
+          test "${{ steps.check.outputs.failed }}" -eq 0
+
+  test-release:
+    name: Test Action (latest release binary)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Audit sample BAI2 & MT940 statements using latest release
+        id: check
+        uses: ./
+        with:
+          files: |
+            testdata/01_bai2_jpm_valid.bai
+            testdata/09_mt940_sepa_valid.sta
+          format: auto
+          version: latest
+
+      - name: Verify action outputs
+        run: |
+          test "${{ steps.check.outputs.checked }}" -eq 2
+          test "${{ steps.check.outputs.failed }}" -eq 0
