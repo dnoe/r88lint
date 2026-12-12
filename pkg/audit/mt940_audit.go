@@ -121,6 +121,15 @@ func AuditMT940(r io.Reader) (*Report, error) {
 	return AuditMT940Stream(stream), nil
 }
 
+// AuditMT940Bytes verifies :60F: + net(:61:) == :62F: in int64 minor units on an in-memory MT940 byte slice.
+func AuditMT940Bytes(raw []byte) (*Report, error) {
+	stream, err := lexer.TokenizeMT940Bytes(raw)
+	if err != nil {
+		return nil, err
+	}
+	return AuditMT940Stream(stream), nil
+}
+
 // AuditMT940Stream verifies structural tags, multi-page continuity, and opening+tx==closing sums on a tokenized MT940Stream.
 func AuditMT940Stream(stream *lexer.MT940Stream) *Report {
 	rep := &Report{

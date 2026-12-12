@@ -474,6 +474,38 @@ func TestRedactReviewRegressionsAndFuzzCoverage(t *testing.T) {
 	}
 }
 
+func TestRedactBytesParityAndValidation(t *testing.T) {
+	bai := []byte("01,SNDSECRET,RCVSECRET,261208,0800,1,,,2/\n02,RCVSECRET,ORGSECRET,1,261208,2359,USD,2/\n03,ACTSECRET,USD,010,100,,Z/\n16,165,500,Z,BRSEC,CRSEC,DETAIL SECRET/\n49,600,3/\n98,600,1,5/\n99,600,1,7/\n")
+	var baiR, baiB bytes.Buffer
+	if err := redact.RedactBAI2(bytes.NewReader(bai), &baiR, redact.Options{Seed: "s"}); err != nil {
+		t.Fatalf("RedactBAI2: %v", err)
+	}
+	if err := redact.RedactBAI2Bytes(bai, &baiB, redact.Options{Seed: "s"}); err != nil {
+		t.Fatalf("RedactBAI2Bytes: %v", err)
+	}
+	if baiR.String() != baiB.String() {
+		t.Fatalf("RedactBAI2Bytes mismatch:\nreader=%s\nbytes=%s", baiR.String(), baiB.String())
+	}
+	if err := redact.RedactBAI2Bytes(bai, &bytes.Buffer{}, redact.Options{UnknownMode: "bogus"}); err == nil {
+		t.Fatalf("expected invalid UnknownMode error from RedactBAI2Bytes")
+	}
+
+	mt := []byte(":20:REFSEC\n:25:DE89SECRET\n:60F:C261208EUR100,00\n:61:2612081208C10,00NTRFREFSEC\n:86:NARR SECRET\n:62F:C261208EUR110,00\n")
+	var mtR, mtB bytes.Buffer
+	if err := redact.RedactMT940(bytes.NewReader(mt), &mtR, redact.Options{Seed: "s"}); err != nil {
+		t.Fatalf("RedactMT940: %v", err)
+	}
+	if err := redact.RedactMT940Bytes(mt, &mtB, redact.Options{Seed: "s"}); err != nil {
+		t.Fatalf("RedactMT940Bytes: %v", err)
+	}
+	if mtR.String() != mtB.String() {
+		t.Fatalf("RedactMT940Bytes mismatch:\nreader=%s\nbytes=%s", mtR.String(), mtB.String())
+	}
+	if err := redact.RedactMT940Bytes(mt, &bytes.Buffer{}, redact.Options{UnknownMode: "bogus"}); err == nil {
+		t.Fatalf("expected invalid UnknownMode error from RedactMT940Bytes")
+	}
+}
+
 func FuzzAuditAndRedactBAI2(f *testing.F) {
 	f.Add([]byte("01,S,R,261208,0800,1,,,2/\n02,R,O,1,261208,2359,USD,2/\n03,ACT,USD,010,100,,Z/\n16,165,100,Z,BR,CR,TXT/\n49,200,2/\n98,200,1,4/\n99,200,1,6/\n"))
 	f.Fuzz(func(t *testing.T, data []byte) {

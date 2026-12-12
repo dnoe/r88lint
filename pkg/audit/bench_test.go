@@ -65,3 +65,55 @@ func BenchmarkAuditMT940_1000Tx(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkAuditBAI2_10MiB_Reader(b *testing.B) {
+	payload := buildBenchBAI2(230000)
+	b.SetBytes(int64(len(payload)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		rep, err := audit.AuditBAI2(bytes.NewReader(payload))
+		if err != nil || !rep.Valid || !rep.Reconciled {
+			b.Fatalf("unexpected audit failure: %v %+v", err, rep)
+		}
+	}
+}
+
+func BenchmarkAuditBAI2_10MiB_Bytes(b *testing.B) {
+	payload := buildBenchBAI2(230000)
+	b.SetBytes(int64(len(payload)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		rep, err := audit.AuditBAI2Bytes(payload)
+		if err != nil || !rep.Valid || !rep.Reconciled {
+			b.Fatalf("unexpected audit failure: %v %+v", err, rep)
+		}
+	}
+}
+
+func BenchmarkAuditMT940_10MiB_Reader(b *testing.B) {
+	payload := buildBenchMT940(170000)
+	b.SetBytes(int64(len(payload)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		rep, err := audit.AuditMT940(bytes.NewReader(payload))
+		if err != nil || !rep.Valid || !rep.Reconciled {
+			b.Fatalf("unexpected audit failure: %v %+v", err, rep)
+		}
+	}
+}
+
+func BenchmarkAuditMT940_10MiB_Bytes(b *testing.B) {
+	payload := buildBenchMT940(170000)
+	b.SetBytes(int64(len(payload)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		rep, err := audit.AuditMT940Bytes(payload)
+		if err != nil || !rep.Valid || !rep.Reconciled {
+			b.Fatalf("unexpected audit failure: %v %+v", err, rep)
+		}
+	}
+}

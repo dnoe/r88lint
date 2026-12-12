@@ -121,11 +121,11 @@ func RedactAuto(r io.Reader, w io.Writer, opts Options) (Format, error) {
 	fmtType := SniffFormat(raw)
 	switch fmtType {
 	case FormatMT940:
-		return FormatMT940, RedactMT940(bytes.NewReader(raw), w, opts)
+		return FormatMT940, RedactMT940Bytes(raw, w, opts)
 	case FormatBAI2:
-		return FormatBAI2, RedactBAI2(bytes.NewReader(raw), w, opts)
+		return FormatBAI2, RedactBAI2Bytes(raw, w, opts)
 	case FormatPAIN001:
-		return FormatPAIN001, RedactPAIN001(bytes.NewReader(raw), w, opts)
+		return FormatPAIN001, RedactPAIN001Bytes(raw, w, opts)
 	default:
 		return FormatUnknown, ErrUnsupportedFormat
 	}
@@ -143,10 +143,26 @@ func RedactBAI2(r io.Reader, w io.Writer, opts Options) error {
 	if err != nil {
 		return err
 	}
+	return redactBAI2Stream(stream, w, opts.Seed, unknownMode)
+}
+
+// RedactBAI2Bytes masks an in-memory BAI2 byte slice without copying it via io.ReadAll.
+func RedactBAI2Bytes(raw []byte, w io.Writer, opts Options) error {
+	unknownMode, err := normalizeUnknownMode(opts.UnknownMode)
+	if err != nil {
+		return err
+	}
+	stream, err := lexer.TokenizeBAI2Bytes(raw)
+	if err != nil {
+		return err
+	}
+	return redactBAI2Stream(stream, w, opts.Seed, unknownMode)
+}
+
+func redactBAI2Stream(stream *lexer.BAI2Stream, w io.Writer, seed, unknownMode string) error {
 	if len(stream.Records) == 0 {
 		return ErrUnsupportedFormat
 	}
-	seed := opts.Seed
 	if seed == "" {
 		seed = defaultSeed
 	}
@@ -164,7 +180,7 @@ func RedactBAI2(r io.Reader, w io.Writer, opts Options) error {
 		}
 	}
 
-	_, err = io.WriteString(w, out.String())
+	_, err := io.WriteString(w, out.String())
 	return err
 }
 
@@ -550,6 +566,23 @@ func RedactMT940(r io.Reader, w io.Writer, opts Options) error {
 	if err != nil {
 		return err
 	}
+	return redactMT940Stream(stream, w, opts, unknownMode)
+}
+
+// RedactMT940Bytes masks an in-memory SWIFT MT940 byte slice without copying it via io.ReadAll.
+func RedactMT940Bytes(raw []byte, w io.Writer, opts Options) error {
+	unknownMode, err := normalizeUnknownMode(opts.UnknownMode)
+	if err != nil {
+		return err
+	}
+	stream, err := lexer.TokenizeMT940Bytes(raw)
+	if err != nil {
+		return err
+	}
+	return redactMT940Stream(stream, w, opts, unknownMode)
+}
+
+func redactMT940Stream(stream *lexer.MT940Stream, w io.Writer, opts Options, unknownMode string) error {
 	if len(stream.Statements) == 0 {
 		return ErrUnsupportedFormat
 	}
@@ -610,7 +643,7 @@ func RedactMT940(r io.Reader, w io.Writer, opts Options) error {
 		}
 	}
 
-	_, err = io.WriteString(w, out.String())
+	_, err := io.WriteString(w, out.String())
 	return err
 }
 

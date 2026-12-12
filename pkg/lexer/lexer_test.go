@@ -1,6 +1,7 @@
 package lexer_test
 
 import (
+	"bytes"
 	"errors"
 	"runtime"
 	"strings"
@@ -285,6 +286,44 @@ func TestLexerReviewEdgeCasesAndBOM(t *testing.T) {
 	finTrailerNext := "{5:{CHK:123}}{1:F01TEST}{4:\n:20:S1\n:25P:DE89\n:60F:C261208EUR10,00\n:62F:C261208EUR10,00\n{5:{CHK:456}}\n-\n:20:S2\n:99Z:IGNORED\n:25:A2\n:60F:C261208EUR0,00\n:62F:C261208EUR0,00\n-"
 	if _, err := lexer.TokenizeMT940(strings.NewReader(finTrailerNext)); err != nil {
 		t.Fatalf("finTrailerNext failed: %v", err)
+	}
+}
+
+func TestTokenizeBytesParityAndLimit(t *testing.T) {
+	baiInput := []byte("\xEF\xBB\xBF01,S,R,261208,0800,1,,,2/\r\n02,R,O,1,261208,2359,USD,2/\r\n03,ACT,USD,010,100,,Z/\r\n49,100,2/\r\n98,100,1,4/\r\n99,100,1,6/\r\n")
+	baiR, err := lexer.TokenizeBAI2(bytes.NewReader(baiInput))
+	if err != nil {
+		t.Fatalf("TokenizeBAI2: %v", err)
+	}
+	baiB, err := lexer.TokenizeBAI2Bytes(baiInput)
+	if err != nil {
+		t.Fatalf("TokenizeBAI2Bytes: %v", err)
+	}
+	if len(baiR.Records) != len(baiB.Records) || baiR.LineEnd != baiB.LineEnd || len(baiB.Errors) != 0 {
+		t.Fatalf("TokenizeBAI2Bytes mismatch: reader=%+v bytes=%+v", baiR, baiB)
+	}
+
+	mtInput := []byte("\xEF\xBB\xBF{1:F01TEST}{4:\r\n:20:REF\r\n:25:ACT\r\n:60F:C261208EUR10,00\r\n:62F:C261208EUR10,00\r\n-}\r\n")
+	mtR, err := lexer.TokenizeMT940(bytes.NewReader(mtInput))
+	if err != nil {
+		t.Fatalf("TokenizeMT940: %v", err)
+	}
+	mtB, err := lexer.TokenizeMT940Bytes(mtInput)
+	if err != nil {
+		t.Fatalf("TokenizeMT940Bytes: %v", err)
+	}
+	if len(mtR.Statements) != len(mtB.Statements) || mtR.LineEnd != mtB.LineEnd || len(mtB.Errors) != 0 {
+		t.Fatalf("TokenizeMT940Bytes mismatch: reader=%+v bytes=%+v", mtR, mtB)
+	}
+
+	origMax := lexer.MaxStreamBytes
+	lexer.MaxStreamBytes = 16
+	defer func() { lexer.MaxStreamBytes = origMax }()
+	if _, err := lexer.TokenizeBAI2Bytes(make([]byte, 32)); err == nil {
+		t.Fatalf("expected MaxStreamBytes error from TokenizeBAI2Bytes")
+	}
+	if _, err := lexer.TokenizeMT940Bytes(make([]byte, 32)); err == nil {
+		t.Fatalf("expected MaxStreamBytes error from TokenizeMT940Bytes")
 	}
 }
 

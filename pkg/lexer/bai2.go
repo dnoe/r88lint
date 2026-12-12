@@ -51,7 +51,7 @@ type BAI2Stream struct {
 	LineEnd  string
 }
 
-// MaxStreamBytes bounds TokenizeBAI2 and TokenizeMT940 memory usage for direct Go callers.
+// MaxStreamBytes bounds TokenizeBAI2, TokenizeBAI2Bytes, TokenizeMT940, and TokenizeMT940Bytes memory usage for direct Go callers.
 var MaxStreamBytes int64 = 64 * 1024 * 1024
 
 // TokenizeBAI2 reads a BAI2 statement from r and returns a BAI2Stream.
@@ -61,6 +61,12 @@ func TokenizeBAI2(r io.Reader) (*BAI2Stream, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read bai2 stream: %w", err)
 	}
+	return TokenizeBAI2Bytes(rawBytes)
+}
+
+// TokenizeBAI2Bytes tokenizes an in-memory BAI2 byte slice directly without copying via io.ReadAll.
+// It tolerates CRLF/LF endings and records missing '/' terminators as warnings.
+func TokenizeBAI2Bytes(rawBytes []byte) (*BAI2Stream, error) {
 	if int64(len(rawBytes)) > MaxStreamBytes {
 		return nil, fmt.Errorf("bai2 stream exceeds maximum size of %d bytes", MaxStreamBytes)
 	}

@@ -639,3 +639,27 @@ func TestWaveCMT940AuditRegressions(t *testing.T) {
 		}
 	}
 }
+
+func TestAuditBytesParityAndLimit(t *testing.T) {
+	bai := []byte("01,S,R,261208,0800,1,,,2/\n02,R,O,1,261208,2359,USD,2/\n03,ACT,USD,010,100,,Z/\n16,165,500,Z,B,C,T/\n49,600,3/\n98,600,1,5/\n99,600,1,7/\n")
+	repB, err := audit.AuditBAI2Bytes(bai)
+	if err != nil || !repB.Valid || !repB.Reconciled || repB.TransactionCount != 1 {
+		t.Fatalf("AuditBAI2Bytes failed: err=%v rep=%+v", err, repB)
+	}
+
+	mt := []byte(":20:R1\n:25:A1\n:60F:C261208EUR100,00\n:61:2612081208C10,00NTRFREF\n:62F:C261208EUR110,00\n")
+	repM, err := audit.AuditMT940Bytes(mt)
+	if err != nil || !repM.Valid || !repM.Reconciled || repM.TransactionCount != 1 {
+		t.Fatalf("AuditMT940Bytes failed: err=%v rep=%+v", err, repM)
+	}
+
+	origMax := lexer.MaxStreamBytes
+	lexer.MaxStreamBytes = 16
+	defer func() { lexer.MaxStreamBytes = origMax }()
+	if _, err := audit.AuditBAI2Bytes(bai); err == nil {
+		t.Fatalf("expected MaxStreamBytes error from AuditBAI2Bytes")
+	}
+	if _, err := audit.AuditMT940Bytes(mt); err == nil {
+		t.Fatalf("expected MaxStreamBytes error from AuditMT940Bytes")
+	}
+}

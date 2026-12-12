@@ -40,6 +40,11 @@ func TokenizeMT940(r io.Reader) (*MT940Stream, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read mt940 stream: %w", err)
 	}
+	return TokenizeMT940Bytes(rawBytes)
+}
+
+// TokenizeMT940Bytes tokenizes an in-memory SWIFT MT940 byte slice directly without copying via io.ReadAll.
+func TokenizeMT940Bytes(rawBytes []byte) (*MT940Stream, error) {
 	if int64(len(rawBytes)) > MaxStreamBytes {
 		return nil, fmt.Errorf("mt940 stream exceeds maximum size of %d bytes", MaxStreamBytes)
 	}

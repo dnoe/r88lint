@@ -211,6 +211,13 @@ func TestRedactPAIN001PreservesMod97AndReconciles(t *testing.T) {
 	if fmtU16, err := redact.RedactAuto(bytes.NewReader(utf16Buf.Bytes()), &outUTF16, redact.Options{Seed: "u16"}); err != nil || fmtU16 != redact.FormatPAIN001 {
 		t.Fatalf("RedactAuto UTF-16LE pain.001 failed: fmt=%s err=%v", fmtU16, err)
 	}
+	var outPAINBytes bytes.Buffer
+	if err := redact.RedactPAIN001Bytes([]byte(ext), &outPAINBytes, redact.Options{Seed: "ext-pain"}); err != nil {
+		t.Fatalf("RedactPAIN001Bytes failed: %v", err)
+	}
+	if outPAINBytes.String() != redExt {
+		t.Fatalf("RedactPAIN001Bytes mismatch vs RedactPAIN001")
+	}
 	if repU16, err := audit.AuditPAIN001(bytes.NewReader(outUTF16.Bytes())); err != nil || !repU16.Valid || !repU16.Reconciled {
 		t.Fatalf("UTF-16LE redacted pain.001 failed re-audit: err=%v rep=%+v", err, repU16)
 	}
@@ -235,6 +242,9 @@ func TestRedactPAIN001PreservesMod97AndReconciles(t *testing.T) {
 	}
 	if err := redact.RedactPAIN001(strings.NewReader(doc), &bytes.Buffer{}, redact.Options{}); err == nil {
 		t.Fatalf("expected MaxStreamBytes error on RedactPAIN001")
+	}
+	if err := redact.RedactPAIN001Bytes([]byte(doc), &bytes.Buffer{}, redact.Options{}); err == nil {
+		t.Fatalf("expected MaxStreamBytes error on RedactPAIN001Bytes")
 	}
 }
 

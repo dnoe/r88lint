@@ -81,6 +81,15 @@ func AuditBAI2(r io.Reader) (*Report, error) {
 	return AuditBAI2Stream(stream), nil
 }
 
+// AuditBAI2Bytes runs full structural and 49/98/99 exact int64 verification on an in-memory BAI2 byte slice.
+func AuditBAI2Bytes(raw []byte) (*Report, error) {
+	stream, err := lexer.TokenizeBAI2Bytes(raw)
+	if err != nil {
+		return nil, err
+	}
+	return AuditBAI2Stream(stream), nil
+}
+
 // AuditBAI2Stream runs structural and 49/98/99 exact int64 verification on a tokenized BAI2Stream.
 func AuditBAI2Stream(stream *lexer.BAI2Stream) *Report {
 	rep := &Report{

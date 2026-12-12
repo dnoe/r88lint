@@ -25,6 +25,14 @@ func RedactPAIN001(r io.Reader, w io.Writer, opts Options) error {
 	if err != nil {
 		return fmt.Errorf("read pain.001: %w", err)
 	}
+	return RedactPAIN001Bytes(raw, w, opts)
+}
+
+// RedactPAIN001Bytes masks an in-memory pain.001.001.* XML byte slice without copying it via io.ReadAll.
+func RedactPAIN001Bytes(raw []byte, w io.Writer, opts Options) error {
+	if _, err := normalizeUnknownMode(opts.UnknownMode); err != nil {
+		return err
+	}
 	if int64(len(raw)) > audit.MaxStreamBytes {
 		return fmt.Errorf("pain.001 stream exceeds maximum size of %d bytes", audit.MaxStreamBytes)
 	}
@@ -153,7 +161,7 @@ func RedactPAIN001(r io.Reader, w io.Writer, opts Options) error {
 	if err := enc.Flush(); err != nil {
 		return err
 	}
-	_, err = w.Write(out.Bytes())
+	_, err := w.Write(out.Bytes())
 	return err
 }
 
