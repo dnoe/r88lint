@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -354,8 +355,8 @@ func TestRedactReviewRegressionsAndFuzzCoverage(t *testing.T) {
 			t.Fatalf("wrapped BAI2 leaked %q:\n%s", leak, ws)
 		}
 	}
-	if !strings.Contains(ws, "88,1,261207,2359,JPY,2/") || !strings.Contains(ws, "88,2,250,C01_") {
-		t.Fatalf("expected 02->88 JPY and 16->88 numeric D funds preserved:\n%s", ws)
+	if !strings.Contains(ws, "88,1,261207,2359,JPY,2/") || !strings.Contains(ws, "88,2,250,BRF_") {
+		t.Fatalf("expected 02->88 JPY and 16->88 numeric D funds preserved with BRF_ mask:\n%s", ws)
 	}
 
 	// MT940: standalone {1: and {4: header lines, multi-statement missing '-' trailer,
@@ -392,6 +393,84 @@ func TestRedactReviewRegressionsAndFuzzCoverage(t *testing.T) {
 	}
 	if err := redact.RedactMT940(strings.NewReader(mtMulti), errWriter{}, redact.Options{}); err == nil {
 		t.Fatalf("expected write error from RedactMT940")
+	}
+
+	// Multi-88 BAI2 Funds-Type-D (3+ 88s), numeric BankRef/CustRef/DetailText on 16->88,
+	// wrapped `03/`->`88,<acct>,USD,.../` (and malformed `03,/`->`88,<acct>,...`),
+	// trailing-comma `01,SND,/` and `02,RCV,/`->`88,987654321,.../`.
+	multi88BAI := strings.Join([]string{
+		"01,021000021,/",
+		"88,987654321,261208,0800,1,,,2/",
+		"02,021000021,/",
+		"88,112233445,1,261208,2359,USD,2/",
+		"03/",
+		"88,001234567890,USD,010,1000,,Z/",
+		"16,165,500,D,3,1,100/",
+		"88,2,200/",
+		"88,3,200,9988776655,1122334455,5566778899/",
+		"49,1500,6/",
+		"98,1500,1,9/",
+		"99,1500,1,12/",
+	}, "\n") + "\n"
+	var multi88Out bytes.Buffer
+	if err := redact.RedactBAI2(strings.NewReader(multi88BAI), &multi88Out, redact.Options{Seed: "m88"}); err != nil {
+		t.Fatalf("RedactBAI2 multi-88 failed: %v", err)
+	}
+	ms := multi88Out.String()
+	for _, leak := range []string{"021000021", "987654321", "112233445", "001234567890", "9988776655", "1122334455", "5566778899"} {
+		if strings.Contains(ms, leak) {
+			t.Fatalf("RedactBAI2 multi-88 leaked %q:\n%s", leak, ms)
+		}
+	}
+	if !strings.Contains(ms, "88,2,200/") || !strings.Contains(ms, "88,3,200,BRF_") {
+		t.Fatalf("expected multi-88 Funds-Type-D availability slots preserved and numeric refs redacted:\n%s", ms)
+	}
+	repMulti, err := audit.AuditBAI2(bytes.NewReader(multi88Out.Bytes()))
+	if err != nil || !repMulti.Valid || !repMulti.Reconciled {
+		t.Fatalf("multi-88 redacted BAI2 failed audit: err=%v valid=%t recon=%t errs=%+v\n%s",
+			err, repMulti.Valid, repMulti.Reconciled, repMulti.Errors, ms)
+	}
+	// Also verify trailing-comma `03,/` -> `88,<acct>,...` never leaks `<acct>`.
+	comma03BAI := strings.Replace(multi88BAI, "03/\n", "03,/\n", 1)
+	var comma03Out bytes.Buffer
+	if err := redact.RedactBAI2(strings.NewReader(comma03BAI), &comma03Out, redact.Options{Seed: "m88c"}); err != nil {
+		t.Fatalf("RedactBAI2 03,/ failed: %v", err)
+	}
+	if strings.Contains(comma03Out.String(), "001234567890") {
+		t.Fatalf("RedactBAI2 03,/->88 leaked account number:\n%s", comma03Out.String())
+	}
+
+	// RedactMT940 preserves `-}{5:{CHK:...}}` trailers, scrubs `{3:{108:...}{121:...}}`,
+	// and masks Block 1/2 BICs when RedactRouting is true.
+	mtBlk3 := strings.Join([]string{
+		"{1:F01COBADEFFXXXX0001000001}{2:I940DEUTDEFFXXXXN}{3:{103:CAD}{108:SECRET-MUR-99}{121:11111111-2222-4333-8444-555555555555}}{4:",
+		":20:REF-BLK3",
+		":25:DE89370400440532013000",
+		":60F:C261208EUR100,00",
+		":62F:C261208EUR100,00",
+		"-}{5:{CHK:ABCDEF123456}}",
+	}, "\n") + "\n"
+	var blk3Keep, blk3Mask bytes.Buffer
+	if err := redact.RedactMT940(strings.NewReader(mtBlk3), &blk3Keep, redact.Options{Seed: "b3", RedactRouting: false}); err != nil {
+		t.Fatalf("RedactMT940 blk3 keep: %v", err)
+	}
+	if err := redact.RedactMT940(strings.NewReader(mtBlk3), &blk3Mask, redact.Options{Seed: "b3", RedactRouting: true}); err != nil {
+		t.Fatalf("RedactMT940 blk3 mask: %v", err)
+	}
+	for _, out := range []string{blk3Keep.String(), blk3Mask.String()} {
+		if strings.Contains(out, "SECRET-MUR-99") || strings.Contains(out, "11111111-2222-4333-8444-555555555555") {
+			t.Fatalf("MT940 block 3 leaked 108/121:\n%s", out)
+		}
+		if !strings.Contains(out, "{103:CAD}") || !strings.Contains(out, "-}{5:{CHK:ABCDEF123456}}") {
+			t.Fatalf("MT940 lost {103:CAD} or -}{5:{CHK:...}} trailer:\n%s", out)
+		}
+		uuidRe := regexp.MustCompile(`\{121:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\}`)
+		if !uuidRe.MatchString(out) {
+			t.Fatalf("expected RFC 4122 UUIDv4 for redacted {121:...}:\n%s", out)
+		}
+	}
+	if !strings.Contains(blk3Keep.String(), "COBADEFFXXXX") || strings.Contains(blk3Mask.String(), "COBADEFF") || strings.Contains(blk3Mask.String(), "DEUTDEFF") {
+		t.Fatalf("MT940 Block 1/2 RedactRouting mismatch:\nkeep=%s\nmask=%s", blk3Keep.String(), blk3Mask.String())
 	}
 }
 

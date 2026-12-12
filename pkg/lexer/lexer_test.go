@@ -2,6 +2,7 @@ package lexer_test
 
 import (
 	"errors"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -237,8 +238,34 @@ func TestLexerReviewEdgeCasesAndBOM(t *testing.T) {
 	if mtFIN.Statements[1].Tags[0].Tag != "20" || mtFIN.Statements[1].Tags[0].Value != "MSG2" {
 		t.Fatalf("expected second statement :20:MSG2 preserved, got %+v", mtFIN.Statements[1].Tags[0])
 	}
+	if mtFIN.Statements[1].Trailer != "-}\n{5:{CHK:ABCDEF123456}}" {
+		t.Fatalf("expected second statement trailer preserved across lines, got %q", mtFIN.Statements[1].Trailer)
+	}
 	if !strings.Contains(mtFIN.Statements[0].Tags[4].Value, ":15:30 PM") || !strings.Contains(mtFIN.Statements[0].Tags[4].Value, "   -") {
 		t.Fatalf("expected indented '-' and ':15:30 PM' kept inside :86:, got %q", mtFIN.Statements[0].Tags[4].Value)
+	}
+
+	// Same-line `-}{5:{CHK:...}}` MUST NOT drop `{5:...}` trailer.
+	sameLine5 := "{1:F01TEST}{4:\n:20:S5\n:25:A5\n:60F:C261208EUR10,00\n:62F:C261208EUR10,00\n-}{5:{CHK:DEAD1234BEEF}}\n"
+	st5, err := lexer.TokenizeMT940(strings.NewReader(sameLine5))
+	if err != nil || len(st5.Statements) != 1 || st5.Statements[0].Trailer != "-}{5:{CHK:DEAD1234BEEF}}" {
+		t.Fatalf("same-line -}{5:...} trailer lost: err=%v trailer=%q", err, st5.Statements[0].Trailer)
+	}
+
+	// 64 KiB continuation narrative + repeated standalone {5:...} MUST allocate < 50 MiB (O(L), not O(L^2)).
+	line64 := strings.Repeat("A", 63) + "\n"
+	trail5 := strings.Repeat("{5:{CHK:0123456789AB}}\n", 512)
+	mt64 := ":20:BIG\n:25:DE89\n:60F:C261208EUR10,00\n:61:2612081208C10,00NTRFR1\n:86:" + strings.Repeat(line64, 1024) + ":62F:C261208EUR20,00\n" + trail5
+	var mBefore, mAfter runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&mBefore)
+	stBig, err := lexer.TokenizeMT940(strings.NewReader(mt64))
+	runtime.ReadMemStats(&mAfter)
+	if err != nil || len(stBig.Statements) != 1 {
+		t.Fatalf("64 KiB MT940 failed: err=%v", err)
+	}
+	if allocBytes := mAfter.TotalAlloc - mBefore.TotalAlloc; allocBytes > 50*1024*1024 {
+		t.Fatalf("64 KiB MT940 continuation allocated too much memory: %d bytes (>50 MiB)", allocBytes)
 	}
 
 	// Direct {5:{CHK:...}} before {1:...} and :25P: / :61A: vs invalid tag :99Z:.

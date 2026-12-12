@@ -627,11 +627,20 @@ func newPAINXMLGuard(r io.Reader, decodedUTF16 bool) *painXMLGuard {
 			return nil, fmt.Errorf("UTF-16 XML requires BOM")
 		case "ISO-8859-1", "ISO_8859-1", "ISO8859-1", "LATIN1", "LATIN-1":
 			return &painLatin1Reader{src: input}, nil
+		case "WINDOWS-1252", "CP1252":
+			return &painLatin1Reader{src: input, cp1252: true}, nil
 		default:
 			return nil, fmt.Errorf("unsupported XML charset %q", charset)
 		}
 	}
 	return &painXMLGuard{dec: dec}
+}
+
+// NewPAINXMLDecoder returns a strict xml.Decoder with UTF-8 BOM, UTF-16 BOM, ISO-8859-1, and Windows-1252 decoding.
+func NewPAINXMLDecoder(r io.Reader) (*xml.Decoder, *error) {
+	nr, decodedUTF16, limitErr := newPAINXMLReader(r)
+	guard := newPAINXMLGuard(nr, decodedUTF16)
+	return guard.dec, limitErr
 }
 
 func (g *painXMLGuard) Token() (xml.Token, error) {
@@ -747,10 +756,18 @@ func (u *painUTF16Reader) Read(p []byte) (int, error) {
 }
 
 type painLatin1Reader struct {
-	src io.Reader
-	out []byte
-	buf [1024]byte
-	eof bool
+	src    io.Reader
+	cp1252 bool
+	out    []byte
+	buf    [1024]byte
+	eof    bool
+}
+
+var painCP1252Table = [32]rune{
+	0x20AC, 0xFFFD, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
+	0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0xFFFD, 0x017D, 0xFFFD,
+	0xFFFD, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+	0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0xFFFD, 0x017E, 0x0178,
 }
 
 func (l *painLatin1Reader) Read(p []byte) (int, error) {
@@ -766,7 +783,12 @@ func (l *painLatin1Reader) Read(p []byte) (int, error) {
 			l.eof = true
 		}
 		for i := 0; i < n; i++ {
-			l.out = utf8.AppendRune(l.out, rune(l.buf[i]))
+			c := l.buf[i]
+			rn := rune(c)
+			if l.cp1252 && c >= 0x80 && c <= 0x9F {
+				rn = painCP1252Table[c-0x80]
+			}
+			l.out = utf8.AppendRune(l.out, rn)
 		}
 		if len(l.out) == 0 && l.eof {
 			return 0, io.EOF

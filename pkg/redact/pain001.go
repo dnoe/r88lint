@@ -21,9 +21,12 @@ func RedactPAIN001(r io.Reader, w io.Writer, opts Options) error {
 	if _, err := normalizeUnknownMode(opts.UnknownMode); err != nil {
 		return err
 	}
-	raw, err := io.ReadAll(r)
+	raw, err := io.ReadAll(io.LimitReader(r, audit.MaxStreamBytes+1))
 	if err != nil {
 		return fmt.Errorf("read pain.001: %w", err)
+	}
+	if int64(len(raw)) > audit.MaxStreamBytes {
+		return fmt.Errorf("pain.001 stream exceeds maximum size of %d bytes", audit.MaxStreamBytes)
 	}
 
 	seed := opts.Seed
@@ -31,9 +34,7 @@ func RedactPAIN001(r io.Reader, w io.Writer, opts Options) error {
 		seed = defaultSeed
 	}
 
-	dec := xml.NewDecoder(bytes.NewReader(raw))
-	dec.Strict = true
-	dec.Entity = map[string]string{}
+	dec, limitErr := audit.NewPAINXMLDecoder(bytes.NewReader(raw))
 
 	var out bytes.Buffer
 	out.WriteString(`<?xml version="1.0" encoding="UTF-8"?>` + "\n")
@@ -52,6 +53,9 @@ func RedactPAIN001(r io.Reader, w io.Writer, opts Options) error {
 			break
 		}
 		if err != nil {
+			if limitErr != nil && *limitErr != nil {
+				return *limitErr
+			}
 			return fmt.Errorf("decode pain.001 xml: %w", err)
 		}
 		tokens++
@@ -60,6 +64,8 @@ func RedactPAIN001(r io.Reader, w io.Writer, opts Options) error {
 		}
 
 		switch t := tok.(type) {
+		case xml.Comment:
+			continue
 		case xml.ProcInst:
 			continue
 		case xml.Directive:
@@ -86,45 +92,67 @@ func RedactPAIN001(r io.Reader, w io.Writer, opts Options) error {
 
 			cleanSE := xml.StartElement{Name: xml.Name{Local: local}}
 			wroteXMLNS := false
+			wroteXSI := false
 			for _, attr := range t.Attr {
 				if attr.Name.Space == "xmlns" || attr.Name.Local == "xmlns" {
-					if len(stack) == 1 && !wroteXMLNS && attr.Value != "" {
+					if len(stack) == 1 && attr.Name.Space == "xmlns" && attr.Name.Local == "xsi" && !wroteXSI && attr.Value != "" {
+						cleanSE.Attr = append(cleanSE.Attr, xml.Attr{Name: xml.Name{Local: "xmlns:xsi"}, Value: attr.Value})
+						wroteXSI = true
+					} else if len(stack) == 1 && !wroteXMLNS && attr.Value != "" {
 						cleanSE.Attr = append(cleanSE.Attr, xml.Attr{Name: xml.Name{Local: "xmlns"}, Value: attr.Value})
 						wroteXMLNS = true
 					}
 					continue
 				}
+				if attr.Name.Local == "Ccy" && attr.Name.Space == "" {
+					cleanSE.Attr = append(cleanSE.Attr, xml.Attr{Name: xml.Name{Local: "Ccy"}, Value: attr.Value})
+					continue
+				}
+				if attr.Name.Space == "http://www.w3.org/2001/XMLSchema-instance" || attr.Name.Space == "xsi" {
+					cleanSE.Attr = append(cleanSE.Attr, xml.Attr{Name: xml.Name{Local: "xsi:" + attr.Name.Local}, Value: attr.Value})
+					continue
+				}
 				cleanSE.Attr = append(cleanSE.Attr, xml.Attr{
 					Name:  xml.Name{Local: attr.Name.Local},
-					Value: attr.Value,
+					Value: painBoundedToken("ATTR", attr.Value, seed, 10),
 				})
 			}
 			if len(stack) == 1 && !wroteXMLNS && t.Name.Space != "" {
 				cleanSE.Attr = append(cleanSE.Attr, xml.Attr{Name: xml.Name{Local: "xmlns"}, Value: t.Name.Space})
 			}
-			_ = enc.EncodeToken(cleanSE)
+			if err := enc.EncodeToken(cleanSE); err != nil {
+				return err
+			}
 
 		case xml.EndElement:
 			if len(stack) > 0 {
 				stack = stack[:len(stack)-1]
 			}
-			_ = enc.EncodeToken(xml.EndElement{Name: xml.Name{Local: t.Name.Local}})
+			if err := enc.EncodeToken(xml.EndElement{Name: xml.Name{Local: t.Name.Local}}); err != nil {
+				return err
+			}
 
 		case xml.CharData:
 			txt := string(t)
 			if strings.TrimSpace(txt) == "" || len(stack) == 0 {
-				_ = enc.EncodeToken(t)
+				if err := enc.EncodeToken(t); err != nil {
+					return err
+				}
 				continue
 			}
 			masked := maskPAIN001CharData(stack, strings.TrimSpace(txt), seed, opts.RedactRouting)
-			_ = enc.EncodeToken(xml.CharData([]byte(masked)))
+			if err := enc.EncodeToken(xml.CharData([]byte(masked))); err != nil {
+				return err
+			}
 		}
 	}
 
 	if !hasDocument || !hasInitn {
 		return fmt.Errorf("%w: missing pain.001 Document/CstmrCdtTrfInitn", ErrUnsupportedFormat)
 	}
-	_ = enc.Flush()
+	if err := enc.Flush(); err != nil {
+		return err
+	}
 	_, err = w.Write(out.Bytes())
 	return err
 }
@@ -139,13 +167,15 @@ func maskPAIN001CharData(stack []string, val, seed string, redactRouting bool) s
 	switch leaf {
 	case "IBAN":
 		return iban.SyntheticIBAN(val, seed)
-	case "BIC", "BICFI":
+	case "BBAN", "UPIC", "DmstAcct", "PrtryAcct":
+		return painBoundedToken("ACCT", val, seed, 12)
+	case "BIC", "BICFI", "AnyBIC":
 		if redactRouting {
 			return iban.SyntheticBIC(val, seed)
 		}
 		return val
 	case "LEI":
-		return painBoundedToken("LEI", val, seed, 16)
+		return iban.SyntheticLEI(val, seed)
 	case "MmbId":
 		if redactRouting {
 			if len(val) == 9 && isNineDigits(val) {
@@ -172,18 +202,38 @@ func maskPAIN001CharData(stack []string, val, seed string, redactRouting bool) s
 		if parent == "Othr" || parent == "PrvtId" || parent == "OrgId" {
 			return painBoundedToken("ACCT", val, seed, 12)
 		}
+		if (painInAncestor(stack, "Acct") || painInAncestor(stack, "Pty") || painInAncestor(stack, "InitgPty")) && parent != "SchmeNm" && parent != "ClrSysId" {
+			return painBoundedToken("ID", val, seed, 10)
+		}
 		return val
+	case "TaxId", "RegnId":
+		return painBoundedToken("TAX", val, seed, 10)
+	case "BirthDt":
+		return "1970-01-01"
+	case "CtryOfBirth":
+		return "XX"
+	case "PrvcOfBirth", "CityOfBirth":
+		return painBoundedToken("BIRTH", val, seed, 10)
 	case "StrtNm", "BldgNb", "PstCd", "TwnNm", "CtrySubDvsn", "Dept", "SubDept", "BldgNm", "Flr", "PstBx", "Room", "AdrLine":
 		return painBoundedToken("ADR", val, seed, 10)
 	case "Ustrd", "Ref", "AddtlRmtInf", "InstrForDbtrAgt", "InstrForCdtrAgt":
 		return painBoundedToken("RMT", val, seed, 16)
-	case "PhneNb", "MobNb", "FaxNb", "EmailAdr":
+	case "PhneNb", "MobNb", "FaxNb", "EmailAdr", "URLAdr":
 		return painBoundedToken("CTC", val, seed, 10)
 	default:
 		// Structural elements preserved verbatim: NbOfTxs, CtrlSum, InstdAmt, CreDtTm, ReqdExctnDt, Dt, DtTm,
 		// PmtMtd, BtchBookg, ChrgBr, Cd, Prtry, Ctry, Ccy, etc.
 		return val
 	}
+}
+
+func painInAncestor(stack []string, name string) bool {
+	for i := len(stack) - 2; i >= 0; i-- {
+		if stack[i] == name {
+			return true
+		}
+	}
+	return false
 }
 
 func painBoundedToken(prefix, val, seed string, hexChars int) string {

@@ -55,21 +55,42 @@ func TokenizeMT940(r io.Reader) (*MT940Stream, error) {
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 
 	var curStmt *MT940Statement
+	var curStmtTrailer strings.Builder
 	var curTag *MT940Tag
+	var curTagVal strings.Builder
 	var pendingHeader []string
+	lastTrailerIdx := -1
+	var lastTrailer strings.Builder
+
+	flushLastTrailer := func() {
+		if lastTrailerIdx >= 0 && lastTrailerIdx < len(stream.Statements) && lastTrailer.Len() > 0 {
+			stream.Statements[lastTrailerIdx].Trailer = lastTrailer.String()
+		}
+		lastTrailerIdx = -1
+		lastTrailer.Reset()
+	}
 
 	flushTag := func() {
 		if curTag != nil && curStmt != nil {
+			curTag.Value = curTagVal.String()
 			curStmt.Tags = append(curStmt.Tags, *curTag)
 		}
 		curTag = nil
+		curTagVal.Reset()
 	}
-	flushStmt := func() {
+	flushStmt := func() bool {
 		flushTag()
+		flushed := false
 		if curStmt != nil && len(curStmt.Tags) > 0 {
+			if curStmtTrailer.Len() > 0 {
+				curStmt.Trailer = curStmtTrailer.String()
+			}
 			stream.Statements = append(stream.Statements, *curStmt)
+			flushed = true
 		}
 		curStmt = nil
+		curStmtTrailer.Reset()
+		return flushed
 	}
 
 	lineNum := 0
@@ -88,28 +109,70 @@ func TokenizeMT940(r io.Reader) (*MT940Stream, error) {
 		if !isIndented {
 			if work == "-" || work == "-}" {
 				if curStmt != nil {
-					curStmt.Trailer = raw
-					flushStmt()
+					if curStmtTrailer.Len() > 0 {
+						curStmtTrailer.WriteByte('\n')
+					}
+					curStmtTrailer.WriteString(raw)
+					if flushStmt() {
+						lastTrailerIdx = len(stream.Statements) - 1
+						lastTrailer.Reset()
+						lastTrailer.WriteString(stream.Statements[lastTrailerIdx].Trailer)
+					}
 				}
 				continue
 			}
 			if strings.HasPrefix(work, "-}{") {
-				if curStmt != nil {
-					curStmt.Trailer = "-}"
-					flushStmt()
+				rest := strings.TrimSpace(work[2:])
+				if strings.HasPrefix(rest, "{5:") {
+					end := consumeBalancedFINBlock(rest)
+					if end <= 0 {
+						end = len(rest)
+					}
+					if curStmt != nil {
+						if curStmtTrailer.Len() > 0 {
+							curStmtTrailer.WriteByte('\n')
+						}
+						curStmtTrailer.WriteString("-}")
+						curStmtTrailer.WriteString(rest[:end])
+						if flushStmt() {
+							lastTrailerIdx = len(stream.Statements) - 1
+							lastTrailer.Reset()
+							lastTrailer.WriteString(stream.Statements[lastTrailerIdx].Trailer)
+						}
+					}
+					work = strings.TrimSpace(rest[end:])
+					if work == "" {
+						continue
+					}
+				} else {
+					if curStmt != nil {
+						if curStmtTrailer.Len() > 0 {
+							curStmtTrailer.WriteByte('\n')
+						}
+						curStmtTrailer.WriteString("-}")
+						if flushStmt() {
+							lastTrailerIdx = len(stream.Statements) - 1
+							lastTrailer.Reset()
+							lastTrailer.WriteString(stream.Statements[lastTrailerIdx].Trailer)
+						}
+					}
+					work = rest
 				}
-				work = strings.TrimSpace(work[2:])
 			}
 		}
 
 		// Standalone SWIFT block 5 trailer (e.g. "{5:{CHK:...}}") without starting a new block.
 		if !isIndented && strings.HasPrefix(work, "{5:") && !hasFINHeaderBlock(work) {
 			if curStmt != nil {
-				if curStmt.Trailer == "" {
-					curStmt.Trailer = work
-				} else {
-					curStmt.Trailer += "\n" + work
+				if curStmtTrailer.Len() > 0 {
+					curStmtTrailer.WriteByte('\n')
 				}
+				curStmtTrailer.WriteString(work)
+			} else if lastTrailerIdx >= 0 {
+				if lastTrailer.Len() > 0 {
+					lastTrailer.WriteByte('\n')
+				}
+				lastTrailer.WriteString(work)
 			}
 			continue
 		}
@@ -119,6 +182,7 @@ func TokenizeMT940(r io.Reader) (*MT940Stream, error) {
 			if curStmt != nil && len(curStmt.Tags) > 0 {
 				flushStmt()
 			}
+			flushLastTrailer()
 			// Consume any leading {5:...} trailer attached before the next {1:/{2:/{3:/{4:.
 			pendingHeader = append(pendingHeader, work)
 			// Some feeds put {4::20:... on a single line; extract :tag: if present after "{4:".
@@ -131,11 +195,12 @@ func TokenizeMT940(r io.Reader) (*MT940Stream, error) {
 						StartRaw: lineNum,
 					}
 					pendingHeader = nil
+					curTagVal.Reset()
+					curTagVal.WriteString(val)
 					curTag = &MT940Tag{
 						Tag:      tag,
 						LineNum:  lineNum,
 						EndLine:  lineNum,
-						Value:    val,
 						RawLines: []string{rest},
 					}
 				}
@@ -150,6 +215,7 @@ func TokenizeMT940(r io.Reader) (*MT940Stream, error) {
 				if curStmt != nil {
 					flushStmt()
 				}
+				flushLastTrailer()
 				curStmt = &MT940Statement{
 					Index:    len(stream.Statements) + 1,
 					Header:   strings.Join(pendingHeader, "\n"),
@@ -157,11 +223,12 @@ func TokenizeMT940(r io.Reader) (*MT940Stream, error) {
 				}
 				pendingHeader = nil
 			}
+			curTagVal.Reset()
+			curTagVal.WriteString(val)
 			curTag = &MT940Tag{
 				Tag:      tag,
 				LineNum:  lineNum,
 				EndLine:  lineNum,
-				Value:    val,
 				RawLines: []string{raw},
 			}
 			continue
@@ -171,11 +238,10 @@ func TokenizeMT940(r io.Reader) (*MT940Stream, error) {
 		if curTag != nil {
 			curTag.EndLine = lineNum
 			curTag.RawLines = append(curTag.RawLines, raw)
-			if curTag.Value == "" {
-				curTag.Value = raw
-			} else {
-				curTag.Value += "\n" + raw
+			if curTagVal.Len() > 0 {
+				curTagVal.WriteByte('\n')
 			}
+			curTagVal.WriteString(raw)
 			continue
 		}
 
@@ -189,6 +255,7 @@ func TokenizeMT940(r io.Reader) (*MT940Stream, error) {
 		return nil, fmt.Errorf("scan mt940 stream: %w", err)
 	}
 	flushStmt()
+	flushLastTrailer()
 
 	if len(stream.Statements) == 0 {
 		stream.Errors = append(stream.Errors, Issue{
@@ -198,6 +265,25 @@ func TokenizeMT940(r io.Reader) (*MT940Stream, error) {
 		})
 	}
 	return stream, nil
+}
+
+func consumeBalancedFINBlock(s string) int {
+	if len(s) == 0 || s[0] != '{' {
+		return 0
+	}
+	depth := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return i + 1
+			}
+		}
+	}
+	return 0
 }
 
 func hasFINHeaderBlock(s string) bool {

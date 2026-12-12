@@ -123,4 +123,17 @@ func TestValidateBICAndLEI(t *testing.T) {
 			t.Errorf("expected invalid LEI for %q", badLEI)
 		}
 	}
+
+	synLEI1 := iban.SyntheticLEI(found, "seed-1")
+	synLEI2 := iban.SyntheticLEI(found, "seed-1")
+	synLEIOther := iban.SyntheticLEI(found, "seed-2")
+	if synLEI1 != synLEI2 || synLEI1 == found || synLEI1 == synLEIOther {
+		t.Fatalf("unexpected SyntheticLEI determinism/uniqueness: %q vs %q vs %q", synLEI1, synLEI2, synLEIOther)
+	}
+	if err := iban.ValidateLEI(synLEI1); err != nil {
+		t.Fatalf("SyntheticLEI %q failed ValidateLEI: %v", synLEI1, err)
+	}
+	if err := iban.ValidateLEI(synLEIOther); err != nil {
+		t.Fatalf("SyntheticLEI %q failed ValidateLEI: %v", synLEIOther, err)
+	}
 }

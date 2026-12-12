@@ -2,11 +2,15 @@ package redact_test
 
 import (
 	"bytes"
+	"encoding/binary"
+	"encoding/xml"
 	"errors"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/dnoe/r88lint/pkg/audit"
+	"github.com/dnoe/r88lint/pkg/iban"
 	"github.com/dnoe/r88lint/pkg/redact"
 )
 
@@ -142,6 +146,95 @@ func TestRedactPAIN001PreservesMod97AndReconciles(t *testing.T) {
 	var outMmb bytes.Buffer
 	if err := redact.RedactPAIN001(strings.NewReader(non9Mmb), &outMmb, redact.Options{RedactRouting: true}); err != nil || strings.Contains(outMmb.String(), "SORT123456") {
 		t.Fatalf("expected non-9-digit MmbId masked, err=%v", err)
+	}
+
+	// Extended PII fields: TaxId, RegnId, BirthDt, PrvcOfBirth, CityOfBirth, CtryOfBirth, BBAN, MobNb, PhneNb, FaxNb, and non-xmlns/xsi/Ccy attrs.
+	ext := strings.Replace(doc, `<Othr><Id>TAX-99887766</Id></Othr>`, `<TaxId>TAX-EXT-11</TaxId><RegnId>REG-EXT-22</RegnId><Othr><Id>TAX-99887766</Id></Othr>`, 1)
+	ext = strings.Replace(ext, `<EmailAdr>alice@secret-supplier.example</EmailAdr>`, `<EmailAdr>alice@secret-supplier.example</EmailAdr><PhneNb>+1-555-0199</PhneNb><MobNb>+1-555-0198</MobNb><FaxNb>+1-555-0197</FaxNb>`, 1)
+	ext = strings.Replace(ext, `<Nm>BOB VENDOR LLC</Nm>`, `<Nm pii="ATTR_CANARY">BOB VENDOR LLC</Nm><Id><PrvtId><DtAndPlcOfBirth><BirthDt>1990-01-02</BirthDt><PrvcOfBirth>ONTARIO</PrvcOfBirth><CityOfBirth>TORONTO</CityOfBirth><CtryOfBirth>CA</CtryOfBirth></DtAndPlcOfBirth></PrvtId></Id>`, 1)
+	ext = strings.Replace(ext, `<Othr><Id>US-ACCT-987654321</Id></Othr>`, `<BBAN>BBAN-SECRET-777</BBAN>`, 1)
+	ext = strings.Replace(ext, `<InstdAmt Ccy="EUR">1500.50</InstdAmt>`, `<InstdAmt Ccy="EUR" leak="AMT_ATTR_CANARY">1500.50</InstdAmt>`, 1)
+	var outExt bytes.Buffer
+	if err := redact.RedactPAIN001(strings.NewReader(ext), &outExt, redact.Options{Seed: "ext-pain"}); err != nil {
+		t.Fatalf("RedactPAIN001 extended failed: %v", err)
+	}
+	redExt := outExt.String()
+	for _, canary := range []string{
+		"TAX-EXT-11", "REG-EXT-22", "+1-555-0199", "+1-555-0198", "+1-555-0197",
+		"ATTR_CANARY", "1990-01-02", "ONTARIO", "TORONTO", ">CA<", "BBAN-SECRET-777", "AMT_ATTR_CANARY",
+	} {
+		if strings.Contains(redExt, canary) {
+			t.Fatalf("RedactPAIN001 leaked canary %q:\n%s", canary, redExt)
+		}
+	}
+	if !strings.Contains(redExt, `Ccy="EUR"`) {
+		t.Fatalf("expected Ccy attribute preserved")
+	}
+
+	// XSD-valid LEI, BirthDt (1970-01-01), CtryOfBirth (XX), plus UTF-16LE BOM & ISO-8859-1 round-trips.
+	var birthDtVal, ctryBirthVal, leiVal string
+	decExt := xml.NewDecoder(strings.NewReader(redExt))
+	for {
+		tok, err := decExt.Token()
+		if err != nil {
+			break
+		}
+		if se, ok := tok.(xml.StartElement); ok {
+			switch se.Name.Local {
+			case "LEI":
+				_ = decExt.DecodeElement(&leiVal, &se)
+			case "BirthDt":
+				_ = decExt.DecodeElement(&birthDtVal, &se)
+			case "CtryOfBirth":
+				_ = decExt.DecodeElement(&ctryBirthVal, &se)
+			}
+		}
+	}
+	if err := iban.ValidateLEI(leiVal); err != nil {
+		t.Fatalf("redacted pain.001 LEI %q invalid: %v", leiVal, err)
+	}
+	if birthDtVal != "1970-01-01" || ctryBirthVal != "XX" {
+		t.Fatalf("expected XSD BirthDt=1970-01-01 & CtryOfBirth=XX, got (%q, %q)", birthDtVal, ctryBirthVal)
+	}
+
+	// UTF-16LE BOM encoding
+	utf16Src := strings.Replace(doc, `encoding="UTF-8"`, `encoding="UTF-16"`, 1)
+	u16 := utf16.Encode([]rune(utf16Src))
+	var utf16Buf bytes.Buffer
+	utf16Buf.Write([]byte{0xFF, 0xFE})
+	for _, code := range u16 {
+		var b [2]byte
+		binary.LittleEndian.PutUint16(b[:], code)
+		utf16Buf.Write(b[:])
+	}
+	var outUTF16 bytes.Buffer
+	if fmtU16, err := redact.RedactAuto(bytes.NewReader(utf16Buf.Bytes()), &outUTF16, redact.Options{Seed: "u16"}); err != nil || fmtU16 != redact.FormatPAIN001 {
+		t.Fatalf("RedactAuto UTF-16LE pain.001 failed: fmt=%s err=%v", fmtU16, err)
+	}
+	if repU16, err := audit.AuditPAIN001(bytes.NewReader(outUTF16.Bytes())); err != nil || !repU16.Valid || !repU16.Reconciled {
+		t.Fatalf("UTF-16LE redacted pain.001 failed re-audit: err=%v rep=%+v", err, repU16)
+	}
+
+	// ISO-8859-1 encoding with Latin-1 byte (ü = 0xFC)
+	isoSrc := strings.Replace(doc, `encoding="UTF-8"`, `encoding="ISO-8859-1"`, 1)
+	isoSrc = strings.Replace(isoSrc, "MAXIMILIANSTRASSE", "M\xFCLLERSTRASSE", 1)
+	var outISO bytes.Buffer
+	if err := redact.RedactPAIN001(strings.NewReader(isoSrc), &outISO, redact.Options{Seed: "iso"}); err != nil {
+		t.Fatalf("RedactPAIN001 ISO-8859-1 failed: %v", err)
+	}
+	if strings.Contains(outISO.String(), "LLERSTRASSE") {
+		t.Fatalf("ISO-8859-1 pain.001 leaked street name")
+	}
+
+	// Stream size bound via audit.MaxStreamBytes
+	origMax := audit.MaxStreamBytes
+	audit.MaxStreamBytes = 64
+	defer func() { audit.MaxStreamBytes = origMax }()
+	if _, err := redact.RedactAuto(strings.NewReader(doc), &bytes.Buffer{}, redact.Options{}); err == nil {
+		t.Fatalf("expected MaxStreamBytes error on RedactAuto")
+	}
+	if err := redact.RedactPAIN001(strings.NewReader(doc), &bytes.Buffer{}, redact.Options{}); err == nil {
+		t.Fatalf("expected MaxStreamBytes error on RedactPAIN001")
 	}
 }
 

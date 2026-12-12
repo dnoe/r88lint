@@ -12,6 +12,9 @@ import (
 	"github.com/dnoe/r88lint/pkg/lexer"
 )
 
+// MaxStreamBytes bounds streaming audit and redaction helpers (defaults to lexer.MaxStreamBytes = 64 MiB).
+var MaxStreamBytes int64 = lexer.MaxStreamBytes
+
 // IssueSeverity categorizes an audit diagnostic.
 type IssueSeverity string
 

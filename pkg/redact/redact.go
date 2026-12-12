@@ -5,12 +5,16 @@ package redact
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"strings"
+	"unicode/utf16"
 
+	"github.com/dnoe/r88lint/pkg/audit"
+	"github.com/dnoe/r88lint/pkg/iban"
 	"github.com/dnoe/r88lint/pkg/lexer"
 )
 
@@ -51,9 +55,17 @@ func normalizeUnknownMode(mode string) (string, error) {
 	return "", fmt.Errorf("invalid unknown_tags mode %q (expected fail or mask)", mode)
 }
 
-// SniffFormat determines whether raw input is BAI2, MT940, or FormatUnknown.
+// SniffFormat determines whether raw input is BAI2, MT940, pain.001, or FormatUnknown.
 func SniffFormat(raw []byte) Format {
-	trimmed := bytes.TrimSpace(bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF}))
+	trimmed := raw
+	if len(trimmed) >= 2 && ((trimmed[0] == 0xFF && trimmed[1] == 0xFE) || (trimmed[0] == 0xFE && trimmed[1] == 0xFF)) {
+		headRaw := trimmed
+		if len(headRaw) > 4096 {
+			headRaw = headRaw[:4096]
+		}
+		trimmed = sniffUTF16PrefixToUTF8(headRaw)
+	}
+	trimmed = bytes.TrimSpace(bytes.TrimPrefix(trimmed, []byte{0xEF, 0xBB, 0xBF}))
 	if len(trimmed) == 0 {
 		return FormatUnknown
 	}
@@ -96,9 +108,12 @@ func SniffFormat(raw []byte) Format {
 // RedactAuto detects BAI2 or MT940 and writes the redacted statement to w.
 // Unrecognized inputs fail closed with ErrUnsupportedFormat without writing to w.
 func RedactAuto(r io.Reader, w io.Writer, opts Options) (Format, error) {
-	raw, err := io.ReadAll(r)
+	raw, err := io.ReadAll(io.LimitReader(r, audit.MaxStreamBytes+1))
 	if err != nil {
 		return "", fmt.Errorf("read input: %w", err)
+	}
+	if int64(len(raw)) > audit.MaxStreamBytes {
+		return "", fmt.Errorf("input stream exceeds maximum size of %d bytes", audit.MaxStreamBytes)
 	}
 	if _, err := normalizeUnknownMode(opts.UnknownMode); err != nil {
 		return "", err
@@ -139,16 +154,12 @@ func RedactBAI2(r io.Reader, w io.Writer, opts Options) error {
 
 	var out strings.Builder
 	for _, rec := range stream.Records {
-		line, recErr := redactBAI2Record(rec, seed, unknownMode)
+		lines, recErr := redactBAI2LogicalRecord(rec, seed, unknownMode)
 		if recErr != nil {
 			return recErr
 		}
-		out.WriteString(line)
-		out.WriteString(le)
-
-		for idx, cont := range rec.Continuations {
-			cline := redactBAI2Continuation(rec, cont, idx, seed)
-			out.WriteString(cline)
+		for _, ln := range lines {
+			out.WriteString(ln)
 			out.WriteString(le)
 		}
 	}
@@ -157,87 +168,344 @@ func RedactBAI2(r io.Reader, w io.Writer, opts Options) error {
 	return err
 }
 
-func redactBAI2Record(rec lexer.BAI2Record, seed, unknownMode string) (string, error) {
-	slash := ""
-	if rec.HasSlash {
-		slash = "/"
+func sniffUTF16PrefixToUTF8(b []byte) []byte {
+	if len(b) < 2 {
+		return b
 	}
-	origLen := len(rec.Body) + len(slash)
-	fields := make([]string, len(rec.Fields))
-	copy(fields, rec.Fields)
+	little := b[0] == 0xFF && b[1] == 0xFE
+	b = b[2:]
+	n := len(b) &^ 1
+	units := make([]uint16, n/2)
+	for i := 0; i < len(units); i++ {
+		if little {
+			units[i] = binary.LittleEndian.Uint16(b[i*2:])
+		} else {
+			units[i] = binary.BigEndian.Uint16(b[i*2:])
+		}
+	}
+	return []byte(string(utf16.Decode(units)))
+}
+
+type bai2FieldLoc struct {
+	lineIdx int
+	partIdx int
+}
+
+func slashSuffix(hasSlash bool) string {
+	if hasSlash {
+		return "/"
+	}
+	return ""
+}
+
+func redactBAI2LogicalRecord(rec lexer.BAI2Record, seed, unknownMode string) ([]string, error) {
+	nLines := 1 + len(rec.Continuations)
+	lineParts := make([][]string, nLines)
+	lineSlashes := make([]string, nLines)
+	lineOrigLens := make([]int, nLines)
+	linePayloads := make([]string, nLines)
+
+	lineParts[0] = make([]string, len(rec.Fields))
+	copy(lineParts[0], rec.Fields)
+	lineSlashes[0] = slashSuffix(rec.HasSlash)
+	lineOrigLens[0] = len(rec.Body) + len(lineSlashes[0])
+	for i, cont := range rec.Continuations {
+		payload := lexer.ContinuationPayload(cont.Body)
+		linePayloads[i+1] = payload
+		lineParts[i+1] = lexer.SplitRecordFields(payload)
+		lineSlashes[i+1] = slashSuffix(cont.HasSlash)
+		lineOrigLens[i+1] = len(cont.Body) + len(lineSlashes[i+1])
+	}
 
 	switch rec.Code {
-	case "01":
-		redactPairAndFit(fields, 1, "SND", 2, "RCV", seed, slash, origLen)
-	case "02":
-		redactPairAndFit(fields, 1, "RCV", 2, "ORG", seed, slash, origLen)
-	case "03":
-		if len(fields) > 1 && fields[1] != "" {
-			origAcct := fields[1]
-			fields[1] = token("ACT", origAcct, seed, 10)
-			// Never truncate trailing monetary summary fields on record 03;
-			// shrink the account token to original width when needed for col-80.
-			if origLen <= 80 && joinedLen(fields, slash) > 80 {
-				fields[1] = fitToken("ACT", origAcct, seed, len(origAcct))
-			}
-		}
-	case "16":
-		if len(fields) >= 4 {
-			_, nextIdx, _ := lexer.ConsumeFundsFields(fields, 3)
-			var origBR, origCR string
-			if nextIdx < len(fields) && fields[nextIdx] != "" {
-				origBR = fields[nextIdx]
-				fields[nextIdx] = token("BRF", origBR, seed, 8)
-			}
-			if nextIdx+1 < len(fields) && fields[nextIdx+1] != "" {
-				origCR = fields[nextIdx+1]
-				fields[nextIdx+1] = token("CRF", origCR, seed, 8)
-			}
-			if nextIdx+2 < len(fields) {
-				origText := strings.Join(fields[nextIdx+2:], ",")
-				if origText != "" {
-					fields = append(fields[:nextIdx+2], token("TXT", origText, seed, 12))
-				}
-			}
-			if joinedLen(fields, slash) > 80 {
-				// First trim only the non-monetary TXT token to respect col-80.
-				if nextIdx+2 < len(fields) && fields[nextIdx+2] != "" {
-					excess := joinedLen(fields, slash) - 80
-					txt := fields[nextIdx+2]
-					if excess >= len(txt) {
-						fields[nextIdx+2] = ""
-					} else {
-						fields[nextIdx+2] = txt[:len(txt)-excess]
-					}
-				}
-				if origLen <= 80 && joinedLen(fields, slash) > 80 {
-					if origBR != "" {
-						fields[nextIdx] = fitToken("BRF", origBR, seed, len(origBR))
-					}
-					if joinedLen(fields, slash) > 80 && origCR != "" {
-						fields[nextIdx+1] = fitToken("CRF", origCR, seed, len(origCR))
-					}
-				}
-			}
-		}
 	case "49", "98", "99":
-		return rec.Raw, nil
+		out := make([]string, nLines)
+		out[0] = rec.Raw
+		for i, cont := range rec.Continuations {
+			out[i+1] = cont.Raw
+		}
+		return out, nil
+
+	case "01", "02":
+		p1, p2 := "SND", "RCV"
+		if rec.Code == "02" {
+			p1, p2 = "RCV", "ORG"
+		}
+		prevBody := strings.TrimRight(rec.Body, " \t")
+		prevLast := ""
+		if len(lineParts[0]) > 0 {
+			prevLast = lineParts[0][len(lineParts[0])-1]
+		}
+		logicalIdx := len(lineParts[0])
+		redactPairAndFit(lineParts[0], 1, p1, 2, p2, seed, lineSlashes[0], lineOrigLens[0])
+
+		out := make([]string, nLines)
+		out[0] = strings.Join(lineParts[0], ",") + lineSlashes[0]
+
+		for ci, cont := range rec.Continuations {
+			lineIdx := ci + 1
+			if strings.TrimSpace(linePayloads[lineIdx]) == "" {
+				out[lineIdx] = cont.Raw
+				prevBody = strings.TrimRight(cont.Body, " \t")
+				prevLast = ""
+				continue
+			}
+			if strings.HasSuffix(prevBody, ",") && prevLast == "" && logicalIdx > 0 {
+				logicalIdx--
+			}
+			parts := lineParts[lineIdx]
+			origVals := make([]string, len(parts))
+			copy(origVals, parts)
+			replacedIdx := make([]int, 0, len(parts))
+			replacedPrefixes := make([]string, len(parts))
+
+			for pi, p := range parts {
+				fIdx := logicalIdx + pi
+				trimmed := strings.TrimSpace(p)
+				if trimmed == "" {
+					continue
+				}
+				switch fIdx {
+				case 1:
+					parts[pi] = token(p1, trimmed, seed, 8)
+					replacedIdx = append(replacedIdx, pi)
+					replacedPrefixes[pi] = p1
+				case 2:
+					parts[pi] = token(p2, trimmed, seed, 8)
+					replacedIdx = append(replacedIdx, pi)
+					replacedPrefixes[pi] = p2
+				default:
+					if !isDigits(trimmed) && !isThreeUpperLetters(trimmed) {
+						parts[pi] = token("H88", trimmed, seed, 8)
+						replacedIdx = append(replacedIdx, pi)
+						replacedPrefixes[pi] = "H88"
+					}
+				}
+			}
+			lineStr := "88," + strings.Join(parts, ",") + lineSlashes[lineIdx]
+			if lineOrigLens[lineIdx] <= 80 && len(lineStr) > 80 {
+				for _, pi := range replacedIdx {
+					origTrimmed := strings.TrimSpace(origVals[pi])
+					parts[pi] = fitToken(replacedPrefixes[pi], origTrimmed, seed, len(origTrimmed))
+					lineStr = "88," + strings.Join(parts, ",") + lineSlashes[lineIdx]
+					if len(lineStr) <= 80 {
+						break
+					}
+				}
+			}
+			out[lineIdx] = lineStr
+			logicalIdx += len(parts)
+			if len(parts) > 0 {
+				prevLast = origVals[len(origVals)-1]
+			} else {
+				prevLast = ""
+			}
+			prevBody = strings.TrimRight(cont.Body, " \t")
+		}
+		return out, nil
+
+	case "03":
+		out := make([]string, nLines)
+		hasPrimaryAcct := len(lineParts[0]) > 1 && lineParts[0][1] != ""
+		if hasPrimaryAcct {
+			origAcct := lineParts[0][1]
+			lineParts[0][1] = token("ACT", origAcct, seed, 10)
+			if lineOrigLens[0] <= 80 && joinedLen(lineParts[0], lineSlashes[0]) > 80 {
+				lineParts[0][1] = fitToken("ACT", origAcct, seed, len(origAcct))
+			}
+		}
+		out[0] = strings.Join(lineParts[0], ",") + lineSlashes[0]
+
+		// Determine if logical field 1 (AccountNumber) was deferred onto the first non-empty 88 continuation
+		// (e.g. `03,/` or `03/` followed by `88,<account>,USD,.../`). Never alter 03 summary amounts/counts.
+		acctDeferred := len(lineParts[0]) <= 1 || (len(lineParts[0]) == 2 && lineParts[0][1] == "" && strings.HasSuffix(strings.TrimRight(rec.Body, " \t"), ","))
+		for ci, cont := range rec.Continuations {
+			lineIdx := ci + 1
+			if acctDeferred && strings.TrimSpace(linePayloads[lineIdx]) != "" && len(lineParts[lineIdx]) > 0 {
+				acctDeferred = false
+				if origAcct := lineParts[lineIdx][0]; origAcct != "" {
+					lineParts[lineIdx][0] = token("ACT", origAcct, seed, 10)
+					lineStr := "88," + strings.Join(lineParts[lineIdx], ",") + lineSlashes[lineIdx]
+					if lineOrigLens[lineIdx] <= 80 && len(lineStr) > 80 {
+						lineParts[lineIdx][0] = fitToken("ACT", origAcct, seed, len(origAcct))
+						lineStr = "88," + strings.Join(lineParts[lineIdx], ",") + lineSlashes[lineIdx]
+					}
+					out[lineIdx] = lineStr
+					continue
+				}
+			}
+			out[lineIdx] = cont.Raw
+		}
+		return out, nil
+
+	case "16":
+		merged := make([]string, len(lineParts[0]))
+		copy(merged, lineParts[0])
+		owners := make([]bai2FieldLoc, len(lineParts[0]))
+		for i := range lineParts[0] {
+			owners[i] = bai2FieldLoc{lineIdx: 0, partIdx: i}
+		}
+		prevBody := strings.TrimRight(rec.Body, " \t")
+
+		_, nextIdx, fErr := lexer.ConsumeFundsFields(merged, 3)
+		contIdx := 0
+		for contIdx < len(rec.Continuations) && (fErr != "" || len(merged) <= nextIdx+1) {
+			if strings.HasSuffix(prevBody, ",") && len(merged) > 0 && merged[len(merged)-1] == "" {
+				merged = merged[:len(merged)-1]
+				owners = owners[:len(owners)-1]
+			}
+			lineIdx := contIdx + 1
+			if linePayloads[lineIdx] != "" {
+				cparts := lineParts[lineIdx]
+				for pi, v := range cparts {
+					merged = append(merged, v)
+					owners = append(owners, bai2FieldLoc{lineIdx: lineIdx, partIdx: pi})
+				}
+			}
+			prevBody = strings.TrimRight(rec.Continuations[contIdx].Body, " \t")
+			contIdx++
+			_, nextIdx, fErr = lexer.ConsumeFundsFields(merged, 3)
+		}
+
+		// Record 16 structure after ConsumeFundsFields:
+		// merged[0..nextIdx-1] = structural + FundsType + availability slots (preserved verbatim)
+		// merged[nextIdx] = BankRef, merged[nextIdx+1] = CustRef, merged[nextIdx+2:] = DetailText.
+		if fErr == "" && len(merged) >= 4 {
+			type refSlot struct {
+				loc    bai2FieldLoc
+				prefix string
+				orig   string
+			}
+			var refSlots [2]refSlot
+			var hasRef [2]bool
+			if nextIdx < len(merged) && merged[nextIdx] != "" {
+				loc := owners[nextIdx]
+				orig := merged[nextIdx]
+				lineParts[loc.lineIdx][loc.partIdx] = token("BRF", orig, seed, 8)
+				refSlots[0] = refSlot{loc: loc, prefix: "BRF", orig: orig}
+				hasRef[0] = true
+			}
+			if nextIdx+1 < len(merged) && merged[nextIdx+1] != "" {
+				loc := owners[nextIdx+1]
+				orig := merged[nextIdx+1]
+				lineParts[loc.lineIdx][loc.partIdx] = token("CRF", orig, seed, 8)
+				refSlots[1] = refSlot{loc: loc, prefix: "CRF", orig: orig}
+				hasRef[1] = true
+			}
+
+			// Collapse DetailText parts per line into a single deterministic TXT / Cnn token.
+			textStartPart := make(map[int]int)
+			for k := nextIdx + 2; k < len(owners); k++ {
+				loc := owners[k]
+				if curStart, ok := textStartPart[loc.lineIdx]; !ok || loc.partIdx < curStart {
+					textStartPart[loc.lineIdx] = loc.partIdx
+				}
+			}
+			for lIdx, startP := range textStartPart {
+				origText := strings.Join(lineParts[lIdx][startP:], ",")
+				if origText != "" {
+					pref, hexLen := "TXT", 12
+					if lIdx > 0 {
+						pref = fmt.Sprintf("C%02d", lIdx)
+						hexLen = 16
+					}
+					lineParts[lIdx] = append(lineParts[lIdx][:startP], token(pref, origText, seed, hexLen))
+				}
+			}
+
+			// Enforce col-80 bounds on lines 0..contIdx without truncating monetary or availability fields.
+			for lIdx := 0; lIdx <= contIdx; lIdx++ {
+				lineStr := renderBAI2Parts(lIdx, lineParts[lIdx], lineSlashes[lIdx])
+				if lineOrigLens[lIdx] > 80 || len(lineStr) <= 80 {
+					continue
+				}
+				if startP, hasTxt := textStartPart[lIdx]; hasTxt && startP < len(lineParts[lIdx]) && lineParts[lIdx][startP] != "" {
+					excess := len(lineStr) - 80
+					txt := lineParts[lIdx][startP]
+					if excess >= len(txt) {
+						lineParts[lIdx][startP] = ""
+					} else {
+						lineParts[lIdx][startP] = txt[:len(txt)-excess]
+					}
+					lineStr = renderBAI2Parts(lIdx, lineParts[lIdx], lineSlashes[lIdx])
+				}
+				if len(lineStr) > 80 {
+					for _, slotIdx := range []int{0, 1} {
+						if hasRef[slotIdx] && refSlots[slotIdx].loc.lineIdx == lIdx {
+							rs := refSlots[slotIdx]
+							lineParts[rs.loc.lineIdx][rs.loc.partIdx] = fitToken(rs.prefix, rs.orig, seed, len(rs.orig))
+							lineStr = renderBAI2Parts(lIdx, lineParts[lIdx], lineSlashes[lIdx])
+							if len(lineStr) <= 80 {
+								break
+							}
+						}
+					}
+				}
+			}
+		}
+
+		out := make([]string, nLines)
+		for lIdx := 0; lIdx <= contIdx; lIdx++ {
+			if lIdx > 0 && strings.TrimSpace(linePayloads[lIdx]) == "" {
+				out[lIdx] = rec.Continuations[lIdx-1].Raw
+				continue
+			}
+			out[lIdx] = renderBAI2Parts(lIdx, lineParts[lIdx], lineSlashes[lIdx])
+		}
+		for j := contIdx; j < len(rec.Continuations); j++ {
+			cont := rec.Continuations[j]
+			payload := linePayloads[j+1]
+			if strings.TrimSpace(payload) == "" {
+				out[j+1] = cont.Raw
+				continue
+			}
+			tok := token(fmt.Sprintf("C%02d", j+1), payload, seed, 16)
+			lineStr := "88," + tok + lineSlashes[j+1]
+			if lineOrigLens[j+1] <= 80 && len(lineStr) > 80 {
+				excess := len(lineStr) - 80
+				if excess < len(tok) {
+					lineStr = "88," + tok[:len(tok)-excess] + lineSlashes[j+1]
+				} else {
+					lineStr = "88," + fitToken(fmt.Sprintf("C%02d", j+1), payload, seed, len(payload)) + lineSlashes[j+1]
+				}
+			}
+			out[j+1] = lineStr
+		}
+		return out, nil
+
 	default:
 		if unknownMode != "mask" {
-			return "", fmt.Errorf("%w: bai2 record on line %d", ErrUnknownRecord, rec.LineNum)
+			return nil, fmt.Errorf("%w: bai2 record on line %d", ErrUnknownRecord, rec.LineNum)
 		}
-		if len(fields) == 0 {
-			return token("UNK", rec.Body, seed, 12) + slash, nil
+		out := make([]string, nLines)
+		if len(lineParts[0]) == 0 {
+			out[0] = token("UNK", rec.Body, seed, 12) + lineSlashes[0]
+		} else {
+			lineParts[0][0] = "UNK"
+			for i := 1; i < len(lineParts[0]); i++ {
+				if strings.TrimSpace(lineParts[0][i]) != "" {
+					lineParts[0][i] = token("UNK", lineParts[0][i], seed, 8)
+				}
+			}
+			out[0] = strings.Join(lineParts[0], ",") + lineSlashes[0]
 		}
-		fields[0] = "UNK"
-		for i := 1; i < len(fields); i++ {
-			if strings.TrimSpace(fields[i]) != "" {
-				fields[i] = token("UNK", fields[i], seed, 8)
+		for i, cont := range rec.Continuations {
+			payload := linePayloads[i+1]
+			if strings.TrimSpace(payload) == "" {
+				out[i+1] = cont.Raw
+			} else {
+				out[i+1] = "88," + token("UNK", payload, seed, 12) + lineSlashes[i+1]
 			}
 		}
+		return out, nil
 	}
+}
 
-	return strings.Join(fields, ",") + slash, nil
+func renderBAI2Parts(lineIdx int, parts []string, slash string) string {
+	if lineIdx == 0 {
+		return strings.Join(parts, ",") + slash
+	}
+	return "88," + strings.Join(parts, ",") + slash
 }
 
 func joinedLen(fields []string, slash string) int {
@@ -262,63 +530,6 @@ func redactPairAndFit(fields []string, idx1 int, p1 string, idx2 int, p2, seed, 
 			fields[idx2] = fitToken(p2, orig2, seed, len(orig2))
 		}
 	}
-}
-
-func redactBAI2Continuation(rec lexer.BAI2Record, cont lexer.BAI2Line, idx int, seed string) string {
-	// Never alter 03 summary continuations because they hold monetary amounts/counts.
-	if rec.Code == "03" {
-		return cont.Raw
-	}
-	slash := ""
-	if cont.HasSlash {
-		slash = "/"
-	}
-	payload := lexer.ContinuationPayload(cont.Body)
-	if strings.TrimSpace(payload) == "" {
-		return cont.Raw
-	}
-	// Preserve structural metadata (currencies, dates, status/modifier ints) when 01/02 wrap onto 88.
-	if rec.Code == "01" || rec.Code == "02" {
-		parts := lexer.SplitRecordFields(payload)
-		offset := len(rec.Fields)
-		for i, p := range parts {
-			trimmed := strings.TrimSpace(p)
-			if trimmed == "" {
-				continue
-			}
-			fieldIdx := offset + i
-			if fieldIdx <= 2 {
-				parts[i] = token("HDR", trimmed, seed, 8)
-				continue
-			}
-			if !isDigits(trimmed) && !isThreeUpperLetters(trimmed) {
-				parts[i] = token("H88", trimmed, seed, 8)
-			}
-		}
-		return "88," + strings.Join(parts, ",") + slash
-	}
-	// Preserve leading numeric availability fields when 16 truncated mid-V/S/D funds fields.
-	if rec.Code == "16" && idx == 0 && len(rec.Fields) >= 4 {
-		if _, _, fErr := lexer.ConsumeFundsFields(rec.Fields, 3); fErr != "" {
-			parts := lexer.SplitRecordFields(payload)
-			i := 0
-			for i < len(parts) && (strings.TrimSpace(parts[i]) == "" || isDigits(strings.TrimSpace(parts[i]))) {
-				i++
-			}
-			if i > 0 {
-				var outParts []string
-				outParts = append(outParts, parts[:i]...)
-				if i < len(parts) {
-					rest := strings.Join(parts[i:], ",")
-					if strings.TrimSpace(rest) != "" {
-						outParts = append(outParts, token("C01", rest, seed, 16))
-					}
-				}
-				return "88," + strings.Join(outParts, ",") + slash
-			}
-		}
-	}
-	return "88," + token(fmt.Sprintf("C%02d", idx+1), payload, seed, 16) + slash
 }
 
 func isThreeUpperLetters(s string) bool {
@@ -352,11 +563,12 @@ func RedactMT940(r io.Reader, w io.Writer, opts Options) error {
 	for i, stmt := range stream.Statements {
 		if stmt.Header != "" {
 			for _, hl := range strings.Split(stmt.Header, "\n") {
-				if idx := strings.Index(hl, "{4:"); idx >= 0 {
-					out.WriteString(hl[:idx+3])
+				cleanHL := redactMT940HeaderLine(hl, seed, opts.RedactRouting)
+				if idx := strings.Index(cleanHL, "{4:"); idx >= 0 {
+					out.WriteString(cleanHL[:idx+3])
 					out.WriteString(le)
 				} else {
-					out.WriteString(hl)
+					out.WriteString(cleanHL)
 					out.WriteString(le)
 				}
 			}
@@ -441,6 +653,116 @@ func redactMT940Line61(val string, seed string) string {
 		return prefix
 	}
 	return prefix + token("R", refTail, seed, 8)
+}
+
+func redactMT940HeaderLine(line, seed string, redactRouting bool) string {
+	var out strings.Builder
+	i := 0
+	for i < len(line) {
+		if line[i] != '{' {
+			out.WriteByte(line[i])
+			i++
+			continue
+		}
+		end := consumeBalancedFIN(line[i:])
+		if end <= 0 {
+			out.WriteString(line[i:])
+			break
+		}
+		blk := line[i : i+end]
+		i += end
+		switch {
+		case strings.HasPrefix(blk, "{3:"):
+			out.WriteString(redactMT940Block3(blk, seed))
+		case redactRouting && strings.HasPrefix(blk, "{1:F01") && len(blk) >= 19:
+			lt := synthLT12(blk[6:18], seed)
+			out.WriteString(blk[:6] + lt + blk[18:])
+		case redactRouting && strings.HasPrefix(blk, "{2:I940") && len(blk) >= 20:
+			lt := synthLT12(blk[7:19], seed)
+			out.WriteString(blk[:7] + lt + blk[19:])
+		case redactRouting && strings.HasPrefix(blk, "{2:O940") && len(blk) >= 30:
+			lt := synthLT12(blk[17:29], seed)
+			out.WriteString(blk[:17] + lt + blk[29:])
+		default:
+			out.WriteString(blk)
+		}
+	}
+	return out.String()
+}
+
+func consumeBalancedFIN(s string) int {
+	if len(s) == 0 || s[0] != '{' {
+		return 0
+	}
+	depth := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return i + 1
+			}
+		}
+	}
+	return 0
+}
+
+func synthLT12(origLT, seed string) string {
+	bic := iban.SyntheticBIC(origLT[:8]+"XXX", seed)
+	branch := "XXX"
+	if len(origLT) == 12 {
+		branch = origLT[9:12]
+		if branch != "XXX" {
+			branch = digestHex("BR", branch, seed)[:3]
+		}
+	}
+	return bic[:8] + "A" + branch
+}
+
+func redactMT940Block3(blk, seed string) string {
+	// blk has form `{3:{tag:val}...}`
+	if len(blk) < 4 || !strings.HasPrefix(blk, "{3:") || !strings.HasSuffix(blk, "}") {
+		return blk
+	}
+	inner := blk[3 : len(blk)-1]
+	var out strings.Builder
+	out.WriteString("{3:")
+	pos := 0
+	for pos < len(inner) {
+		if inner[pos] != '{' {
+			out.WriteByte(inner[pos])
+			pos++
+			continue
+		}
+		end := consumeBalancedFIN(inner[pos:])
+		if end <= 0 {
+			out.WriteString(inner[pos:])
+			break
+		}
+		sub := inner[pos : pos+end]
+		pos += end
+		colon := strings.IndexByte(sub, ':')
+		if colon <= 1 || !strings.HasSuffix(sub, "}") {
+			out.WriteString(sub)
+			continue
+		}
+		tag := sub[1:colon]
+		val := sub[colon+1 : len(sub)-1]
+		switch tag {
+		case "108":
+			out.WriteString("{108:" + token("MUR", val, seed, 12) + "}")
+		case "121":
+			out.WriteString("{121:" + syntheticUUIDv4(val, seed) + "}")
+		case "115":
+			out.WriteString("{115:" + token("A115", val, seed, 10) + "}")
+		default:
+			out.WriteString(sub)
+		}
+	}
+	out.WriteByte('}')
+	return out.String()
 }
 
 func digestHex(prefix, input, seed string) string {

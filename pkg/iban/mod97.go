@@ -221,6 +221,30 @@ func ValidateLEI(raw string) error {
 	return nil
 }
 
+// SyntheticLEI generates a deterministic, ISO 17442 Mod-97-10 valid 20-character LEI
+// matching `[A-Z0-9]{18}[0-9]{2}` with check digits in `02..98`.
+func SyntheticLEI(original, seed string) string {
+	trimmed := strings.ToUpper(strings.TrimSpace(original))
+	h := sha256.Sum256([]byte(seed + "\x00LEI\x00" + trimmed))
+	var body [18]byte
+	for i := 0; i < 4; i++ {
+		body[i] = byte('0' + (int(h[i]) % 10))
+	}
+	// Avoid all-zero LOU prefix while keeping ISO 17442 reserved zeroes at [4:6].
+	if body[0] == '0' && body[1] == '0' && body[2] == '0' && body[3] == '0' {
+		body[3] = '9'
+	}
+	body[4] = '0'
+	body[5] = '0'
+	const alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	for i := 6; i < 18; i++ {
+		body[i] = alphabet[int(h[i])%len(alphabet)]
+	}
+	rem := mod97AlphaNum(string(body[:]) + "00")
+	chk := 98 - rem
+	return fmt.Sprintf("%s%02d", string(body[:]), chk)
+}
+
 func mod97IBAN(iban string) int {
 	// Rearrange IBAN: move first 4 chars to the end, then stream Mod-97.
 	rem := 0
