@@ -335,18 +335,18 @@ func TestMT940EdgeAndErrorPaths(t *testing.T) {
 		t.Fatalf("expected blank slot skipped cleanly, got %+v", items)
 	}
 
-	// MT940 overflows (txNet, open+tx, diff) + ParseMT940Balance / ParseMT940Tx61 extra edge cases.
+	// MT940 15d length enforcement (>15 chars rejected) + :61: txNet int64 overflow + ParseMT940Balance / ParseMT940Tx61 extra edge cases.
 	mtOvf1 := ":20:R1\n:25:A1\n:60F:C261208EUR92233720368547758,00\n:61:261208C100,00NTRF\n:62F:C261208EUR92233720368547758,00\n"
-	if repM1, _ := audit.AuditMT940(strings.NewReader(mtOvf1)); !hasErrCode(repM1, "MT940_INT64_OVERFLOW") {
-		t.Fatalf("expected expectedClosing MT940_INT64_OVERFLOW, got %+v", repM1.Errors)
+	if repM1, _ := audit.AuditMT940(strings.NewReader(mtOvf1)); !hasErrCode(repM1, "MT940_INVALID_OPENING_BAL") {
+		t.Fatalf("expected MT940_INVALID_OPENING_BAL for >15d balance, got %+v", repM1.Errors)
 	}
-	mtOvf2 := ":20:R2\n:25:A2\n:60F:C261208EUR1,00\n" + strings.Repeat(":61:261208C999999999999,99NTRF\n", 92235) + ":62F:D261208EUR92233720368547758,00\n"
+	mtOvf2 := ":20:R2\n:25:A2\n:60F:C261208EUR1,00\n" + strings.Repeat(":61:261208C999999999999,99NTRF\n", 92235) + ":62F:D261208EUR1,00\n"
 	if repM2, _ := audit.AuditMT940(strings.NewReader(mtOvf2)); !hasErrCode(repM2, "MT940_INT64_OVERFLOW") {
 		t.Fatalf("expected txNet MT940_INT64_OVERFLOW, got %+v", repM2.Errors)
 	}
 	mtOvf3 := ":20:R3\n:25:A3\n:60F:C261208EUR92233720368547758,00\n:62F:D261208EUR92233720368547758,00\n"
-	if repM3, _ := audit.AuditMT940(strings.NewReader(mtOvf3)); !hasErrCode(repM3, "MT940_INT64_OVERFLOW") {
-		t.Fatalf("expected closing diff MT940_INT64_OVERFLOW, got %+v", repM3.Errors)
+	if repM3, _ := audit.AuditMT940(strings.NewReader(mtOvf3)); !hasErrCode(repM3, "MT940_INVALID_OPENING_BAL") {
+		t.Fatalf("expected MT940_INVALID_OPENING_BAL for >15d balance, got %+v", repM3.Errors)
 	}
 	if _, err := audit.ParseMT940Balance("60F", "C26120812310,00"); err == nil {
 		t.Fatalf("expected non-alpha currency error")
@@ -539,12 +539,32 @@ func TestWaveCMT940AuditRegressions(t *testing.T) {
 		"2612081208C1'000,00NTRFREF",       // apostrophe in 15d
 		"2612081208C100.00NTRFREF",         // dot instead of comma in 15d
 		"2612081208C9999999999999,99NTRF",  // 16 chars > 15d
+		"261210C,50NTRFREF",                // missing leading integer digit
+		"2503010229C100,00NTRFREF",         // 2025 is not a leap year -> 0229 invalid
 		"2612081208C10,00CS103",            // invalid 1!a3!c ('C')
 		"2612081208C10,00N_RF",             // non-alnum in txType
 	} {
 		if _, err := audit.ParseMT940Tx61(1, bad61, 2); err == nil {
 			t.Errorf("expected ParseMT940Tx61 error for %q", bad61)
 		}
+	}
+	if tx, err := audit.ParseMT940Tx61(1, "2403010229C100,00NTRFREF", 2); err != nil || tx.EntryDate != "0229" {
+		t.Fatalf("expected leap-year 2024 entry date 0229 valid, got (%+v, %v)", tx, err)
+	}
+	if repLead, _ := audit.AuditMT940(strings.NewReader(":20:R\n:25:A\n:60F:C261210EUR,50\n:62F:C261210EUR0,50\n")); repLead.Valid || !hasErrCode(repLead, "MT940_INVALID_OPENING_BAL") {
+		t.Fatalf("expected :60F: ,50 failure with MT940_INVALID_OPENING_BAL, got %+v", repLead.Errors)
+	}
+	if rep61Lead, _ := audit.AuditMT940(strings.NewReader(":20:R\n:25:A\n:60F:C261210EUR0,00\n:61:261210C,50NTRFREF\n:62F:C261210EUR0,50\n")); rep61Lead.Valid || !hasErrCode(rep61Lead, "MT940_INVALID_61") {
+		t.Fatalf("expected :61: ,50 failure with MT940_INVALID_61, got %+v", rep61Lead.Errors)
+	}
+	if repNonLeap, _ := audit.AuditMT940(strings.NewReader(":20:R\n:25:A\n:60F:C250301EUR0,00\n:61:2503010229C100,00NTRFREF\n:62F:C250301EUR100,00\n")); repNonLeap.Valid || !hasErrCode(repNonLeap, "MT940_INVALID_61") {
+		t.Fatalf("expected :61: non-leap 0229 failure with MT940_INVALID_61, got %+v", repNonLeap.Errors)
+	}
+	if repMis86, _ := audit.AuditMT940(strings.NewReader(":20:R\n:25:A\n:86:BEFORE60\n:60F:C261210EUR0,00\n:62F:C261210EUR0,00\n")); repMis86.Valid || !hasErrCode(repMis86, "MT940_MISPLACED_86") {
+		t.Fatalf("expected MT940_MISPLACED_86 before :60F:, got %+v", repMis86.Errors)
+	}
+	if repDup86, _ := audit.AuditMT940(strings.NewReader(":20:R\n:25:A\n:60F:C261210EUR0,00\n:61:261210C10,00NTRF\n:86:FIRST\n:86:SECOND\n:62F:C261210EUR10,00\n")); repDup86.Valid || !hasErrCode(repDup86, "MT940_DUPLICATE_86") || !hasWarnCode(repDup86, "MT940_MISSING_61_REFERENCE") {
+		t.Fatalf("expected MT940_DUPLICATE_86 + MT940_MISSING_61_REFERENCE, got errs=%+v warns=%+v", repDup86.Errors, repDup86.Warnings)
 	}
 	if _, err := audit.ParseMT940Balance("60F", "C260230EUR10,00"); err == nil {
 		t.Fatalf("expected invalid T50 calendar date error on :60F:")
@@ -582,5 +602,40 @@ func TestWaveCMT940AuditRegressions(t *testing.T) {
 		"01,S,R,261208,0800,1,,,2/\n02,R,O,1,261208,2359,USD,2/\n03,A1,USD,,010,100,0,X/\n88,015,100,,Z/\n49,200,3/\n98,200,1,5/\n99,200,1,7/\n",
 	} {
 		_, _ = audit.AuditBAI2(strings.NewReader(baiEdge))
+	}
+
+	// Strict BAI2 protocol rejections: comma-less 01/02, invalid 01/02 dates, empty Funds-V date, non-3-digit 03 code, negative 03 item count.
+	for name, badBAI := range map[string]struct {
+		payload string
+		code    string
+	}{
+		"comma_less_01": {
+			payload: "01GARBAGE/\n02GARBAGE/\n98,0,0,2/\n99,0,1,4/\n",
+			code:    "BAI2_UNKNOWN_RECORD_CODE",
+		},
+		"invalid_01_02_dates": {
+			payload: "01,S,R,260230,2500,1,,,2/\n02,R,O,1,260230,8899,USD,2/\n03,ACT,USD,010,100,,Z/\n49,100,2/\n98,100,1,4/\n99,100,1,6/\n",
+			code:    "BAI2_INVALID_DATE",
+		},
+		"empty_funds_v_date": {
+			payload: "01,S,R,261208,0800,1,,,2/\n02,R,O,1,261208,2359,USD,2/\n03,ACT,USD,010,100,,Z/\n16,195,1000,V,,,BR/\n49,1100,3/\n98,1100,1,5/\n99,1100,1,7/\n",
+			code:    "BAI2_INVALID_FUNDS_TYPE",
+		},
+		"non_3digit_03_code": {
+			payload: "01,S,R,261208,0800,1,,,2/\n02,R,O,1,261208,2359,USD,2/\n03,ACT,USD,ABC,100,,Z/\n49,100,2/\n98,100,1,4/\n99,100,1,6/\n",
+			code:    "BAI2_INVALID_TYPE_CODE",
+		},
+		"negative_03_item_count": {
+			payload: "01,S,R,261208,0800,1,,,2/\n02,R,O,1,261208,2359,USD,2/\n03,ACT,USD,010,100,-5,Z/\n49,100,2/\n98,100,1,4/\n99,100,1,6/\n",
+			code:    "BAI2_03_SUMMARY_ERROR",
+		},
+	} {
+		repBad, err := audit.AuditBAI2(strings.NewReader(badBAI.payload))
+		if err != nil {
+			t.Fatalf("%s AuditBAI2 error: %v", name, err)
+		}
+		if repBad.Valid || !hasErrCode(repBad, badBAI.code) {
+			t.Errorf("%s expected Valid=false and %s, got valid=%t errs=%+v", name, badBAI.code, repBad.Valid, repBad.Errors)
+		}
 	}
 }

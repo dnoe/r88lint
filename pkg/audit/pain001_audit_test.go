@@ -317,6 +317,28 @@ func TestAuditPAIN001FailureAndSecurityGuards(t *testing.T) {
 	if repSc, err := audit.AuditPAIN001(strings.NewReader(scOvf)); err != nil || repSc.Valid {
 		t.Fatalf("expected invalid scaleTo10k overflow report, err=%v", err)
 	}
+
+	// pain.001.001.04..08 version differentiation, PmtMtd=CHK without CdtrAcct, EqvtAmt, UTF-8 rune lengths, and bogus version rejection.
+	// UTF-8 MsgId/EndToEndId <= 35 runes (> 35 UTF-8 bytes)
+	v04Doc := `<Document xmlns="urn:iso:std:iso:20022:tech:xsd:pain.001.001.04"><CstmrCdtTrfInitn><GrpHdr><MsgId>M04-` + strings.Repeat("ä", 31) + `</MsgId><CreDtTm>2026-12-09T00:00:00Z</CreDtTm><NbOfTxs>1</NbOfTxs><CtrlSum>150.00</CtrlSum></GrpHdr><PmtInf><PmtInfId>P04</PmtInfId><PmtMtd>CHK</PmtMtd><NbOfTxs>1</NbOfTxs><CtrlSum>150.00</CtrlSum><ReqdExctnDt>2026-12-10</ReqdExctnDt><Dbtr><Nm>Debtor</Nm></Dbtr><DbtrAcct><Id><IBAN>DE89370400440532013000</IBAN></Id></DbtrAcct><DbtrAgt><FinInstnId><BIC>DEUTDEFFXXX</BIC></FinInstnId></DbtrAgt><CdtTrfTxInf><PmtId><EndToEndId>E04-` + strings.Repeat("ü", 31) + `</EndToEndId></PmtId><Amt><EqvtAmt><Amt Ccy="EUR">150.00</Amt><CcyOfTrf>USD</CcyOfTrf></EqvtAmt></Amt><Cdtr><Nm>Paper Check Payee</Nm></Cdtr></CdtTrfTxInf></PmtInf></CstmrCdtTrfInitn></Document>`
+	if rep04, err := audit.AuditPAIN001(strings.NewReader(v04Doc)); err != nil || !rep04.Valid || !rep04.Reconciled {
+		t.Fatalf("expected pain.001.001.04 + CHK + EqvtAmt + 35-rune UTF-8 valid, got err=%v valid=%t errs=%+v", err, rep04.Valid, rep04.Errors)
+	}
+
+	v06Doc := `<Document xmlns="urn:iso:std:iso:20022:tech:xsd:pain.001.001.06"><CstmrCdtTrfInitn><GrpHdr><MsgId>M06</MsgId><CreDtTm>2026-12-09T00:00:00Z</CreDtTm><NbOfTxs>1</NbOfTxs><CtrlSum>25.00</CtrlSum></GrpHdr><PmtInf><PmtInfId>P06</PmtInfId><PmtMtd>TRF</PmtMtd><NbOfTxs>1</NbOfTxs><CtrlSum>25.00</CtrlSum><ReqdExctnDt>2026-12-10</ReqdExctnDt><Dbtr><Nm>Debtor</Nm></Dbtr><DbtrAcct><Id><IBAN>DE89370400440532013000</IBAN></Id></DbtrAcct><DbtrAgt><FinInstnId><BICFI>DEUTDEFFXXX</BICFI></FinInstnId></DbtrAgt><CdtTrfTxInf><PmtId><EndToEndId>E06</EndToEndId></PmtId><Amt><InstdAmt Ccy="EUR">25.00</InstdAmt></Amt><Cdtr><Nm>Creditor</Nm></Cdtr><CdtrAcct><Id><IBAN>SE4550000000058398257466</IBAN></Id></CdtrAcct></CdtTrfTxInf></PmtInf></CstmrCdtTrfInitn></Document>`
+	if rep06, err := audit.AuditPAIN001(strings.NewReader(v06Doc)); err != nil || !rep06.Valid || !rep06.Reconciled {
+		t.Fatalf("expected pain.001.001.06 valid (<BICFI> + direct <ReqdExctnDt>), got err=%v valid=%t errs=%+v", err, rep06.Valid, rep06.Errors)
+	}
+
+	v08Doc := `<Document xmlns="urn:iso:std:iso:20022:tech:xsd:pain.001.001.08"><CstmrCdtTrfInitn><GrpHdr><MsgId>M08</MsgId><CreDtTm>2026-12-09T00:00:00Z</CreDtTm><NbOfTxs>1</NbOfTxs><CtrlSum>25.00</CtrlSum></GrpHdr><PmtInf><PmtInfId>P08</PmtInfId><PmtMtd>TRF</PmtMtd><NbOfTxs>1</NbOfTxs><CtrlSum>25.00</CtrlSum><ReqdExctnDt><Dt>2026-12-10</Dt></ReqdExctnDt><Dbtr><Nm>Debtor</Nm></Dbtr><DbtrAcct><Id><IBAN>DE89370400440532013000</IBAN></Id></DbtrAcct><DbtrAgt><FinInstnId><BICFI>DEUTDEFFXXX</BICFI></FinInstnId></DbtrAgt><CdtTrfTxInf><PmtId><EndToEndId>E08</EndToEndId></PmtId><Amt><InstdAmt Ccy="EUR">25.00</InstdAmt></Amt><Cdtr><Nm>Creditor</Nm></Cdtr><CdtrAcct><Id><IBAN>SE4550000000058398257466</IBAN></Id></CdtrAcct></CdtTrfTxInf></PmtInf></CstmrCdtTrfInitn></Document>`
+	if rep08, err := audit.AuditPAIN001(strings.NewReader(v08Doc)); err != nil || !rep08.Valid || !rep08.Reconciled {
+		t.Fatalf("expected pain.001.001.08 valid (<BICFI> + <ReqdExctnDt><Dt>), got err=%v valid=%t errs=%+v", err, rep08.Valid, rep08.Errors)
+	}
+
+	bogusVerDoc := strings.Replace(v08Doc, "pain.001.001.08", "pain.001.001.BOGUS", 1)
+	if _, err := audit.AuditPAIN001(strings.NewReader(bogusVerDoc)); err == nil {
+		t.Fatalf("expected error on pain.001.001.BOGUS namespace")
+	}
 }
 
 type failAfterBytesReader struct {

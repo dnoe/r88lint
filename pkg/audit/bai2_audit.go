@@ -177,6 +177,16 @@ func AuditBAI2Stream(stream *lexer.BAI2Stream) *Report {
 				addErr("BAI2_OUT_OF_ORDER_01", rec.LineNum, "01", "record 01 encountered inside open group/account")
 			}
 			hdrFields := MergeRecordFields(rec)
+			if len(hdrFields) < 6 {
+				addErr("BAI2_MALFORMED_01", rec.LineNum, "01", "file header record 01 missing required fields")
+			} else {
+				if d := strings.TrimSpace(hdrFields[3]); d == "" || !baicodes.IsValidYYMMDD(d) {
+					addErr("BAI2_INVALID_DATE", rec.LineNum, "01", "invalid file creation date in header 01")
+				}
+				if t := strings.TrimSpace(hdrFields[4]); t != "" && !isValidBAI2Clock(t) {
+					addErr("BAI2_INVALID_TIME", rec.LineNum, "01", "invalid file creation time in header 01")
+				}
+			}
 			if len(hdrFields) > 8 {
 				if ver := strings.TrimSpace(hdrFields[8]); ver != "" && ver != "2" {
 					addErr("BAI2_INVALID_VERSION", rec.LineNum, "01", fmt.Sprintf("invalid BAI2 file header version (expected 2)"))
@@ -198,6 +208,18 @@ func AuditBAI2Stream(stream *lexer.BAI2Stream) *Report {
 			groupAccountCount = 0
 			groupPhysicalLines = physLines
 			groupFields := MergeRecordFields(rec)
+			if len(groupFields) < 5 {
+				addErr("BAI2_MALFORMED_02", rec.LineNum, "02", "group header record 02 missing required fields")
+			} else {
+				if d := strings.TrimSpace(groupFields[4]); d == "" || !baicodes.IsValidYYMMDD(d) {
+					addErr("BAI2_INVALID_DATE", rec.LineNum, "02", "invalid group as-of date in header 02")
+				}
+				if len(groupFields) > 5 {
+					if t := strings.TrimSpace(groupFields[5]); t != "" && !isValidBAI2Clock(t) {
+						addErr("BAI2_INVALID_TIME", rec.LineNum, "02", "invalid group as-of time in header 02")
+					}
+				}
+			}
 			if len(groupFields) > 3 {
 				gs := strings.TrimSpace(groupFields[3])
 				switch gs {
@@ -260,7 +282,9 @@ func AuditBAI2Stream(stream *lexer.BAI2Stream) *Report {
 				addErr("BAI2_03_SUMMARY_ERROR", rec.LineNum, "03", msg)
 			}
 			for _, s := range summaries {
-				if info, ok := baicodes.Lookup(s.TypeCode); !ok && s.TypeCode != "" {
+				if !isThreeASCIIUint(s.TypeCode) {
+					addErr("BAI2_INVALID_TYPE_CODE", rec.LineNum, "03", "invalid BAI2 summary type code (expected 3 digits)")
+				} else if info, ok := baicodes.Lookup(s.TypeCode); !ok && s.TypeCode != "" {
 					addWarn("BAI2_UNKNOWN_TYPE_CODE", rec.LineNum, "03", fmt.Sprintf("unrecognized BAI2 summary code %q", safeTypeCode(s.TypeCode)))
 				} else if ok && baicodes.IsCustomCode(s.TypeCode) {
 					addWarn("BAI2_CUSTOM_TYPE_CODE", rec.LineNum, "03", fmt.Sprintf("bank-defined custom BAI2 code %s", s.TypeCode))
@@ -583,6 +607,8 @@ func Extract03Summaries(rec lexer.BAI2Record) ([]BAI2SummaryItem, []string, []st
 			itemCnt, err = strconv.ParseInt(strings.TrimSpace(fields[idx+2]), 10, 64)
 			if err != nil {
 				warns = append(warns, fmt.Sprintf("non-integer item count for 03 summary code %s", safeTypeCode(tcode)))
+			} else if itemCnt < 0 {
+				errs = append(errs, fmt.Sprintf("negative item count for 03 summary code %s", safeTypeCode(tcode)))
 			}
 		}
 		nextIdx := idx + 3
@@ -762,4 +788,21 @@ func safeTypeCode(code string) string {
 		return c
 	}
 	return "?"
+}
+
+func isValidBAI2Clock(hhmm string) bool {
+	if len(hhmm) != 4 {
+		return false
+	}
+	for i := 0; i < 4; i++ {
+		if hhmm[i] < '0' || hhmm[i] > '9' {
+			return false
+		}
+	}
+	if hhmm == "9999" || hhmm == "2400" {
+		return true
+	}
+	hh := int(hhmm[0]-'0')*10 + int(hhmm[1]-'0')
+	mm := int(hhmm[2]-'0')*10 + int(hhmm[3]-'0')
+	return hh <= 23 && mm <= 59
 }

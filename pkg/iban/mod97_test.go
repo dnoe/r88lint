@@ -137,3 +137,75 @@ func TestValidateBICAndLEI(t *testing.T) {
 		t.Fatalf("SyntheticLEI %q failed ValidateLEI: %v", synLEIOther, err)
 	}
 }
+
+func TestForbiddenMod97CheckDigits000199(t *testing.T) {
+	// Find BBANs with check digits "02", "97", and "98", verify valid, then check that replacing
+	// "02"->"99", "97"->"00", and "98"->"01" (all of which satisfy mod97 == 1) still fails ValidateIBAN.
+	var found02, found97, found98 bool
+	for n := 0; n < 1000 && (!found02 || !found97 || !found98); n++ {
+		bban := "370400440532013" + string([]byte{byte('0' + (n/100)%10), byte('0' + (n/10)%10), byte('0' + n%10)})
+		chk, err := iban.ComputeCheckDigits("DE", bban)
+		if err != nil {
+			t.Fatalf("ComputeCheckDigits: %v", err)
+		}
+		if chk == "02" && !found02 {
+			found02 = true
+			if err := iban.ValidateIBAN("DE02" + bban); err != nil {
+				t.Fatalf("expected DE02 IBAN valid, got %v", err)
+			}
+			if err := iban.ValidateIBAN("DE99" + bban); err != iban.ErrInvalidIBANMod97 {
+				t.Fatalf("expected DE99 IBAN -> ErrInvalidIBANMod97, got %v", err)
+			}
+		}
+		if chk == "97" && !found97 {
+			found97 = true
+			if err := iban.ValidateIBAN("DE97" + bban); err != nil {
+				t.Fatalf("expected DE97 IBAN valid, got %v", err)
+			}
+			if err := iban.ValidateIBAN("DE00" + bban); err != iban.ErrInvalidIBANMod97 {
+				t.Fatalf("expected DE00 IBAN -> ErrInvalidIBANMod97, got %v", err)
+			}
+		}
+		if chk == "98" && !found98 {
+			found98 = true
+			if err := iban.ValidateIBAN("DE98" + bban); err != nil {
+				t.Fatalf("expected DE98 IBAN valid, got %v", err)
+			}
+			if err := iban.ValidateIBAN("DE01" + bban); err != iban.ErrInvalidIBANMod97 {
+				t.Fatalf("expected DE01 IBAN -> ErrInvalidIBANMod97, got %v", err)
+			}
+		}
+	}
+	if !found02 || !found97 || !found98 {
+		t.Fatalf("did not find check digits 02, 97, and 98 in search space")
+	}
+
+	// ISO 17442 LEI: check digits "02", "97", "98" valid vs "99", "00", "01" rejected even when mod97 == 1.
+	findLEIForChk := func(targetChk string) string {
+		for n := 0; n < 1000; n++ {
+			cand18 := "5493001KJTIIGC8" + string([]byte{byte('0' + (n/100)%10), byte('0' + (n/10)%10), byte('0' + n%10)})
+			if iban.ValidateLEI(cand18+targetChk) == nil {
+				return cand18
+			}
+		}
+		t.Fatalf("failed to find LEI body with check digits %s", targetChk)
+		return ""
+	}
+	pairs := []struct {
+		validChk     string
+		forbiddenChk string
+	}{
+		{"02", "99"},
+		{"97", "00"},
+		{"98", "01"},
+	}
+	for _, p := range pairs {
+		body := findLEIForChk(p.validChk)
+		if err := iban.ValidateLEI(body + p.validChk); err != nil {
+			t.Fatalf("expected LEI %s valid, got %v", body+p.validChk, err)
+		}
+		if err := iban.ValidateLEI(body + p.forbiddenChk); err != iban.ErrInvalidLEI {
+			t.Fatalf("expected LEI with check digits %s -> ErrInvalidLEI, got %v", p.forbiddenChk, err)
+		}
+	}
+}

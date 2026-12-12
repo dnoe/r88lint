@@ -8,6 +8,8 @@ import (
 	"io"
 	"strconv"
 	"strings"
+
+	"github.com/dnoe/r88lint/pkg/baicodes"
 )
 
 // Issue represents a non-fatal or fatal structural lexer diagnostic.
@@ -162,13 +164,10 @@ func TokenizeBAI2(r io.Reader) (*BAI2Stream, error) {
 }
 
 func extractRecordCode(body string) string {
-	if len(body) < 2 {
-		return strings.TrimSpace(body)
-	}
 	if idx := strings.IndexByte(body, ','); idx >= 0 {
 		return strings.TrimSpace(body[:idx])
 	}
-	return strings.TrimSpace(body[:2])
+	return strings.TrimSpace(body)
 }
 
 func isValidBAI2Code(code string) bool {
@@ -244,9 +243,11 @@ func ConsumeFundsFields(fields []string, idx int) (string, int, string) {
 		}
 		vDate := strings.TrimSpace(fields[next])
 		vTime := strings.TrimSpace(fields[next+1])
-		if (vDate != "" && (!isAllASCIIUint(vDate) || len(vDate) != 6)) ||
-			(vTime != "" && (!isAllASCIIUint(vTime) || len(vTime) != 4)) {
-			return ft, next + 2, "invalid funds type V date/time format"
+		if vDate == "" || !baicodes.IsValidYYMMDD(vDate) {
+			return ft, next + 2, "invalid funds type V value date"
+		}
+		if vTime != "" && !isValidBAI2Time(vTime) {
+			return ft, next + 2, "invalid funds type V value time"
 		}
 		return ft, next + 2, ""
 	case "S":
@@ -283,4 +284,16 @@ func ConsumeFundsFields(fields []string, idx int) (string, int, string) {
 	default:
 		return ft, next, "unrecognized BAI2 funds type"
 	}
+}
+
+func isValidBAI2Time(hhmm string) bool {
+	if len(hhmm) != 4 || !isAllASCIIUint(hhmm) {
+		return false
+	}
+	if hhmm == "9999" || hhmm == "2400" {
+		return true
+	}
+	hh := int(hhmm[0]-'0')*10 + int(hhmm[1]-'0')
+	mm := int(hhmm[2]-'0')*10 + int(hhmm[3]-'0')
+	return hh <= 23 && mm <= 59
 }

@@ -68,6 +68,9 @@ func ValidateIBAN(raw string) error {
 	if raw[2] < '0' || raw[2] > '9' || raw[3] < '0' || raw[3] > '9' {
 		return ErrInvalidIBANFormat
 	}
+	if chk := raw[2:4]; chk < "02" || chk > "98" {
+		return ErrInvalidIBANMod97
+	}
 	for i := 4; i < len(raw); i++ {
 		c := raw[i]
 		if !((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z')) {
@@ -213,6 +216,9 @@ func ValidateLEI(raw string) error {
 		}
 	}
 	if raw[18] < '0' || raw[18] > '9' || raw[19] < '0' || raw[19] > '9' {
+		return ErrInvalidLEI
+	}
+	if chk := raw[18:20]; chk < "02" || chk > "98" {
 		return ErrInvalidLEI
 	}
 	if mod97AlphaNum(raw) != 1 {

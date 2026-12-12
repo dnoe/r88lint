@@ -189,9 +189,12 @@ func AuditMT940Stream(stream *lexer.MT940Stream) *Report {
 			first61Idx     = -1
 			first62Idx     = -1
 			last61Idx      = -1
+			lastTag        string
 		)
 
 		for idx, tag := range stmt.Tags {
+			prevTag := lastTag
+			lastTag = tag.Tag
 			switch tag.Tag {
 			case "20":
 				has20 = true
@@ -281,6 +284,15 @@ func AuditMT940Stream(stream *lexer.MT940Stream) *Report {
 					})
 					continue
 				}
+				if tx.RawRef == "" {
+					rep.Warnings = append(rep.Warnings, Issue{
+						Severity: SeverityWarning,
+						Code:     "MT940_MISSING_61_REFERENCE",
+						Line:     tag.LineNum,
+						Record:   "61",
+						Message:  fmt.Sprintf("statement #%d :61: missing mandatory Subfield 7 account owner reference", stmt.Index),
+					})
+				}
 				if !hasResolvedCcy {
 					continue
 				}
@@ -294,6 +306,26 @@ func AuditMT940Stream(stream *lexer.MT940Stream) *Report {
 						Line:     tag.LineNum,
 						Record:   "61",
 						Message:  "int64 overflow summing :61: entries",
+					})
+				}
+			case "86":
+				if prevTag == "86" {
+					stmtHasParseEr = true
+					rep.Errors = append(rep.Errors, Issue{
+						Severity: SeverityError,
+						Code:     "MT940_DUPLICATE_86",
+						Line:     tag.LineNum,
+						Record:   "86",
+						Message:  fmt.Sprintf("statement #%d duplicate consecutive :86: tag", stmt.Index),
+					})
+				} else if prevTag != "61" {
+					stmtHasParseEr = true
+					rep.Errors = append(rep.Errors, Issue{
+						Severity: SeverityError,
+						Code:     "MT940_MISPLACED_86",
+						Line:     tag.LineNum,
+						Record:   "86",
+						Message:  fmt.Sprintf("statement #%d misplaced :86: tag without immediately preceding :61:", stmt.Index),
 					})
 				}
 			case "62F", "62M":
@@ -615,10 +647,11 @@ func ParseMT940Tx61(lineNum int, val string, decimals int) (*MT940Tx61, error) {
 
 	entryDate := ""
 	if pos+4 <= len(line) && isAllDigits(line[pos:pos+4]) {
-		if !baicodes.IsValidMMDD(line[pos : pos+4]) {
+		emStr := line[pos : pos+4]
+		if !isValidMT940EntryDate(valDate, emStr) {
 			return nil, fmt.Errorf("invalid :61: entry MMDD date")
 		}
-		entryDate = line[pos : pos+4]
+		entryDate = emStr
 		pos += 4
 	}
 
@@ -648,7 +681,7 @@ func ParseMT940Tx61(lineNum int, val string, decimals int) (*MT940Tx61, error) {
 		return nil, fmt.Errorf("missing amount in :61:")
 	}
 	amtStr := line[amtStart:pos]
-	if len(amtStr) > 15 || !strings.Contains(amtStr, ",") {
+	if !isMT940Decimal15d(amtStr) {
 		return nil, fmt.Errorf("invalid MT940 15d amount format in :61:")
 	}
 	minor, err := baicodes.ParseDecimalMinorUnits(amtStr, decimals)
@@ -696,7 +729,10 @@ func ParseMT940Tx61(lineNum int, val string, decimals int) (*MT940Tx61, error) {
 }
 
 func isMT940Decimal15d(s string) bool {
-	if s == "" {
+	if len(s) < 2 || len(s) > 15 {
+		return false
+	}
+	if s[0] < '0' || s[0] > '9' {
 		return false
 	}
 	commas := 0
@@ -714,6 +750,28 @@ func isMT940Decimal15d(s string) bool {
 		}
 	}
 	return commas == 1
+}
+
+func isValidMT940EntryDate(valDateYYMMDD, entryMMDD string) bool {
+	if len(valDateYYMMDD) != 6 || len(entryMMDD) != 4 {
+		return false
+	}
+	yy := int(valDateYYMMDD[0]-'0')*10 + int(valDateYYMMDD[1]-'0')
+	valMonth := int(valDateYYMMDD[2]-'0')*10 + int(valDateYYMMDD[3]-'0')
+	valYear := 2000 + yy
+	if yy >= 70 {
+		valYear = 1900 + yy
+	}
+	entryMonth := int(entryMMDD[0]-'0')*10 + int(entryMMDD[1]-'0')
+	entryDay := int(entryMMDD[2]-'0')*10 + int(entryMMDD[3]-'0')
+	entryYear := valYear
+	if valMonth == 12 && entryMonth == 1 {
+		entryYear++
+	} else if valMonth == 1 && entryMonth == 12 {
+		entryYear--
+	}
+	dim := baicodes.DaysInMonth(entryYear, entryMonth)
+	return dim > 0 && entryDay >= 1 && entryDay <= dim
 }
 
 func isValidMT940TxType(s string) bool {

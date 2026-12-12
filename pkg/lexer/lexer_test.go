@@ -52,6 +52,14 @@ func TestTokenizeBAI2(t *testing.T) {
 	if len(st.Errors) != 2 {
 		t.Fatalf("expected orphan 88 + unknown code errors, got %+v", st.Errors)
 	}
+	// Comma-less "01GARBAGE/" must NOT silently parse as record code "01".
+	garbageSt, err := lexer.TokenizeBAI2(strings.NewReader("01GARBAGE/\n"))
+	if err != nil {
+		t.Fatalf("TokenizeBAI2 comma-less: %v", err)
+	}
+	if len(garbageSt.Errors) == 0 || garbageSt.Errors[0].Code != "BAI2_UNKNOWN_RECORD_CODE" || garbageSt.Records[0].Code != "01GARBAGE" {
+		t.Fatalf("expected BAI2_UNKNOWN_RECORD_CODE for 01GARBAGE/, got errs=%+v rec=%+v", garbageSt.Errors, garbageSt.Records)
+	}
 	// Last record (16) should have 1 continuation.
 	last := st.Records[len(st.Records)-1]
 	if last.Code != "16" || len(last.Continuations) != 1 {
@@ -85,6 +93,11 @@ func TestBAI2HelpersAndConsumeFundsFields(t *testing.T) {
 		{"Z", []string{"16", "165", "100", "Z", "BR"}, 3, "Z", 4, false},
 		{"empty", []string{"16", "165", "100", "", "BR"}, 3, "", 4, false},
 		{"V_ok", []string{"V", "261208", "0900", "BR"}, 0, "V", 3, false},
+		{"V_ok_2400", []string{"V", "261208", "2400", "BR"}, 0, "V", 3, false},
+		{"V_ok_9999", []string{"V", "261208", "9999", "BR"}, 0, "V", 3, false},
+		{"V_empty_date", []string{"V", "", "0900", "BR"}, 0, "V", 3, true},
+		{"V_invalid_cal_date", []string{"V", "260230", "0900", "BR"}, 0, "V", 3, true},
+		{"V_bad_time", []string{"V", "261208", "2561", "BR"}, 0, "V", 3, true},
 		{"V_trunc", []string{"V", "261208"}, 0, "V", 2, true},
 		{"S_ok", []string{"S", "10", "20", "30", "BR"}, 0, "S", 4, false},
 		{"S_trunc", []string{"S", "10"}, 0, "S", 2, true},
