@@ -339,6 +339,32 @@ func TestAuditPAIN001FailureAndSecurityGuards(t *testing.T) {
 	if _, err := audit.AuditPAIN001(strings.NewReader(bogusVerDoc)); err == nil {
 		t.Fatalf("expected error on pain.001.001.BOGUS namespace")
 	}
+
+	// Non-v4 UETRs (v1, v3, v5) must fail PAIN001_INVALID_UETR per ISO 20022 UUIDv4Identifier.
+	for _, nonV4 := range []string{
+		"550e8400-e29b-11d4-a716-446655440000",
+		"550e8400-e29b-31d4-a716-446655440000",
+		"52d0bce4-a39a-5b62-9550-add68cf91a14",
+	} {
+		doc := `<Document xmlns="urn:iso:std:iso:20022:tech:xsd:pain.001.001.09"><CstmrCdtTrfInitn><GrpHdr><MsgId>M09</MsgId><CreDtTm>2026-12-09T00:00:00Z</CreDtTm><NbOfTxs>1</NbOfTxs><CtrlSum>25.00</CtrlSum></GrpHdr><PmtInf><PmtInfId>P09</PmtInfId><PmtMtd>TRF</PmtMtd><NbOfTxs>1</NbOfTxs><CtrlSum>25.00</CtrlSum><ReqdExctnDt><Dt>2026-12-10</Dt></ReqdExctnDt><Dbtr><Nm>Debtor</Nm></Dbtr><DbtrAcct><Id><IBAN>DE89370400440532013000</IBAN></Id></DbtrAcct><DbtrAgt><FinInstnId><BICFI>DEUTDEFFXXX</BICFI></FinInstnId></DbtrAgt><CdtTrfTxInf><PmtId><EndToEndId>E09</EndToEndId><UETR>` + nonV4 + `</UETR></PmtId><Amt><InstdAmt Ccy="EUR">25.00</InstdAmt></Amt><Cdtr><Nm>Creditor</Nm></Cdtr><CdtrAcct><Id><IBAN>SE4550000000058398257466</IBAN></Id></CdtrAcct></CdtTrfTxInf></PmtInf></CstmrCdtTrfInitn></Document>`
+		repNV4, err := audit.AuditPAIN001(strings.NewReader(doc))
+		if err != nil {
+			t.Fatalf("AuditPAIN001 non-v4 %s returned error: %v", nonV4, err)
+		}
+		if repNV4.Valid {
+			t.Fatalf("expected non-v4 UETR %s to fail validation", nonV4)
+		}
+		found := false
+		for _, iss := range repNV4.Errors {
+			if iss.Code == "PAIN001_INVALID_UETR" {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("expected PAIN001_INVALID_UETR for %s, got %+v", nonV4, repNV4.Errors)
+		}
+	}
 }
 
 type failAfterBytesReader struct {

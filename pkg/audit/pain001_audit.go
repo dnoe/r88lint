@@ -258,8 +258,8 @@ func AuditPAIN001(r io.Reader) (*Report, error) {
 			if instr := strings.TrimSpace(tx.PmtId.InstrId); utf8.RuneCountInString(instr) > 35 {
 				addErr("PAIN001_INVALID_INSTRID", "CdtTrfTxInf", fmt.Sprintf("batch #%d tx #%d InstrId exceeds 35 characters", bNum, tNum))
 			}
-			if uetr := strings.TrimSpace(tx.PmtId.UETR); uetr != "" && !isValidUUID(uetr) {
-				addErr("PAIN001_INVALID_UETR", "CdtTrfTxInf", fmt.Sprintf("batch #%d tx #%d UETR is not a valid RFC 4122 lowercase UUID", bNum, tNum))
+			if uetr := strings.TrimSpace(tx.PmtId.UETR); uetr != "" && !isValidUUIDv4(uetr) {
+				addErr("PAIN001_INVALID_UETR", "CdtTrfTxInf", fmt.Sprintf("batch #%d tx #%d UETR is not a valid RFC 4122 lowercase UUIDv4", bNum, tNum))
 			}
 
 			hasInstd := strings.TrimSpace(tx.Amt.InstdAmt.Ccy) != "" || strings.TrimSpace(tx.Amt.InstdAmt.Value) != ""
@@ -610,7 +610,7 @@ func isValidISODatePrefix(raw string) bool {
 	return dim > 0 && da >= 1 && da <= dim
 }
 
-func isValidUUID(s string) bool {
+func isValidUUIDv4(s string) bool {
 	if len(s) != 36 {
 		return false
 	}
@@ -626,9 +626,8 @@ func isValidUUID(s string) bool {
 			return false
 		}
 	}
-	// RFC 4122 version nibble [14] in 1..5 and variant nibble [19] in {8,9,a,b}.
-	v := s[14]
-	if v < '1' || v > '5' {
+	// ISO 20022 UUIDv4Identifier requires version nibble [14] == '4' and variant nibble [19] in {8,9,a,b}.
+	if s[14] != '4' {
 		return false
 	}
 	varNib := s[19]
