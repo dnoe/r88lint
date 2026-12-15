@@ -59,13 +59,13 @@ func TestValidateAndSynthesizeIBAN(t *testing.T) {
 	invalidIBANs := []string{
 		"",
 		"SHORT",
-		"DE89 3704 0044 0532 0130 00",        // spaces forbidden in electronic format
-		"de89370400440532013000",             // lowercase
-		"1289370400440532013000",             // non-alpha country
-		"DEAA370400440532013000",             // non-digit check digits
-		"DE8937040044053201300!",             // punctuation
-		"DE893704004405320130",               // wrong length for DE (20 != 22)
-		"DE00370400440532013000",             // Mod-97 mismatch
+		"DE89 3704 0044 0532 0130 00", // spaces forbidden in electronic format
+		"de89370400440532013000",      // lowercase
+		"1289370400440532013000",      // non-alpha country
+		"DEAA370400440532013000",      // non-digit check digits
+		"DE8937040044053201300!",      // punctuation
+		"DE893704004405320130",        // wrong length for DE (20 != 22)
+		"DE00370400440532013000",      // Mod-97 mismatch
 		"ZZ00" + "1234567890123456789012345678901", // 35 chars > 34
 	}
 	for _, bad := range invalidIBANs {

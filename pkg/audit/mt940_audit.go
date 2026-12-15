@@ -191,14 +191,14 @@ func AuditMT940Stream(stream *lexer.MT940Stream) *Report {
 			stmtTxCount    int
 			stmtHasParseEr bool
 
-			openCount      int
-			closeCount     int
-			seen61         bool
-			first60Idx     = -1
-			first61Idx     = -1
-			first62Idx     = -1
-			last61Idx      = -1
-			lastTag        string
+			openCount  int
+			closeCount int
+			seen61     bool
+			first60Idx = -1
+			first61Idx = -1
+			first62Idx = -1
+			last61Idx  = -1
+			lastTag    string
 		)
 
 		for idx, tag := range stmt.Tags {

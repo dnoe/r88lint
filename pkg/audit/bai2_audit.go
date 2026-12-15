@@ -140,7 +140,7 @@ func AuditBAI2Stream(stream *lexer.BAI2Stream) *Report {
 		fileGroupCount    int
 		filePhysicalLines int
 
-		seenCurrencies = make(map[string]struct{})
+		seenCurrencies   = make(map[string]struct{})
 		lastFileCurrency string
 	)
 

@@ -11,12 +11,12 @@ import (
 )
 
 var (
-	ErrEmptyIBAN          = errors.New("empty IBAN")
-	ErrInvalidIBANFormat  = errors.New("invalid IBAN format or whitespace")
-	ErrInvalidIBANLength  = errors.New("invalid IBAN length for country")
-	ErrInvalidIBANMod97   = errors.New("IBAN failed ISO 7064 Mod-97-10 check")
-	ErrInvalidBIC         = errors.New("invalid ISO 9362 BIC/BICFI code")
-	ErrInvalidLEI         = errors.New("invalid ISO 17442 LEI identifier")
+	ErrEmptyIBAN         = errors.New("empty IBAN")
+	ErrInvalidIBANFormat = errors.New("invalid IBAN format or whitespace")
+	ErrInvalidIBANLength = errors.New("invalid IBAN length for country")
+	ErrInvalidIBANMod97  = errors.New("IBAN failed ISO 7064 Mod-97-10 check")
+	ErrInvalidBIC        = errors.New("invalid ISO 9362 BIC/BICFI code")
+	ErrInvalidLEI        = errors.New("invalid ISO 17442 LEI identifier")
 )
 
 // iso13616Lengths maps 2-letter ISO 3166-1 country codes to their mandated ISO 13616 IBAN length.

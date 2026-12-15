@@ -534,15 +534,15 @@ func TestWaveCMT940AuditRegressions(t *testing.T) {
 		t.Fatalf("unexpected 2-line :61: parse: tx=%+v err=%v", tx2Line, err)
 	}
 	for _, bad61 := range []string{
-		"2602301208C10,00NTRFREF",          // invalid Feb 30 value date
-		"2612081332C10,00NTRFREF",          // invalid entry MMDD 1332
-		"2612081208C1'000,00NTRFREF",       // apostrophe in 15d
-		"2612081208C100.00NTRFREF",         // dot instead of comma in 15d
-		"2612081208C9999999999999,99NTRF",  // 16 chars > 15d
-		"261210C,50NTRFREF",                // missing leading integer digit
-		"2503010229C100,00NTRFREF",         // 2025 is not a leap year -> 0229 invalid
-		"2612081208C10,00CS103",            // invalid 1!a3!c ('C')
-		"2612081208C10,00N_RF",             // non-alnum in txType
+		"2602301208C10,00NTRFREF",         // invalid Feb 30 value date
+		"2612081332C10,00NTRFREF",         // invalid entry MMDD 1332
+		"2612081208C1'000,00NTRFREF",      // apostrophe in 15d
+		"2612081208C100.00NTRFREF",        // dot instead of comma in 15d
+		"2612081208C9999999999999,99NTRF", // 16 chars > 15d
+		"261210C,50NTRFREF",               // missing leading integer digit
+		"2503010229C100,00NTRFREF",        // 2025 is not a leap year -> 0229 invalid
+		"2612081208C10,00CS103",           // invalid 1!a3!c ('C')
+		"2612081208C10,00N_RF",            // non-alnum in txType
 	} {
 		if _, err := audit.ParseMT940Tx61(1, bad61, 2); err == nil {
 			t.Errorf("expected ParseMT940Tx61 error for %q", bad61)

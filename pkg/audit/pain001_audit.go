@@ -53,17 +53,17 @@ type painExecDate struct {
 }
 
 type painPmtInf struct {
-	PmtInfId    string        `xml:"PmtInfId"`
-	PmtMtd      string        `xml:"PmtMtd"`
-	BtchBookg   string        `xml:"BtchBookg"`
-	NbOfTxs     string        `xml:"NbOfTxs"`
-	CtrlSum     string        `xml:"CtrlSum"`
-	ReqdExctnDt painExecDate  `xml:"ReqdExctnDt"`
-	Dbtr        painParty     `xml:"Dbtr"`
-	DbtrAcct    painAcct      `xml:"DbtrAcct"`
-	DbtrAgt     painAgent     `xml:"DbtrAgt"`
-	ChrgBr      string        `xml:"ChrgBr"`
-	CdtTrfTxInf []painTxInfo  `xml:"CdtTrfTxInf"`
+	PmtInfId    string       `xml:"PmtInfId"`
+	PmtMtd      string       `xml:"PmtMtd"`
+	BtchBookg   string       `xml:"BtchBookg"`
+	NbOfTxs     string       `xml:"NbOfTxs"`
+	CtrlSum     string       `xml:"CtrlSum"`
+	ReqdExctnDt painExecDate `xml:"ReqdExctnDt"`
+	Dbtr        painParty    `xml:"Dbtr"`
+	DbtrAcct    painAcct     `xml:"DbtrAcct"`
+	DbtrAgt     painAgent    `xml:"DbtrAgt"`
+	ChrgBr      string       `xml:"ChrgBr"`
+	CdtTrfTxInf []painTxInfo `xml:"CdtTrfTxInf"`
 }
 
 type painParty struct {
@@ -154,10 +154,10 @@ func AuditPAIN001(r io.Reader) (*Report, error) {
 	usesExecDateChoice := verNum >= 8
 
 	rep := &Report{
-		Format:     "pain.001",
-		Valid:      true,
-		Reconciled: true,
-		GroupCount: len(doc.CstmrCdtTrfInitn.PmtInf),
+		Format:      "pain.001",
+		Valid:       true,
+		Reconciled:  true,
+		GroupCount:  len(doc.CstmrCdtTrfInitn.PmtInf),
 		RecordCount: guard.elements,
 	}
 
@@ -199,12 +199,12 @@ func AuditPAIN001(r io.Reader) (*Report, error) {
 	}
 
 	var (
-		fileTxCount     int
-		fileScaledSum   int64
-		fileMaxDecs     int
-		fileOverflow    bool
-		fileCcy         string
-		fileMixedCcy    bool
+		fileTxCount   int
+		fileScaledSum int64
+		fileMaxDecs   int
+		fileOverflow  bool
+		fileCcy       string
+		fileMixedCcy  bool
 	)
 
 	for bIdx, pmt := range doc.CstmrCdtTrfInitn.PmtInf {
