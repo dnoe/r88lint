@@ -12,6 +12,7 @@ import (
 
 	"github.com/dnoe/r88lint/pkg/audit"
 	"github.com/dnoe/r88lint/pkg/baicodes"
+	"github.com/dnoe/r88lint/pkg/isocodes"
 	"github.com/dnoe/r88lint/pkg/redact"
 )
 
@@ -40,6 +41,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runCheck(args[1:], stdin, stdout, stderr)
 	case "explain":
 		return runExplain(args[1:], stdout, stderr)
+	case "isocode":
+		return runISOCode(args[1:], stdout, stderr)
 	case "redact":
 		return runRedact(args[1:], stdin, stdout, stderr)
 	case "preview":
@@ -57,6 +60,7 @@ func printUsage(w io.Writer) {
 Usage:
   r88lint check [--json] [--format auto|bai2|mt940|pain.001] <file|->
   r88lint explain [--json] [--list] [<code>]
+  r88lint isocode [--json] [--list] [--category <cat>] [<code>]
   r88lint redact [--seed <salt>] [--format auto|bai2|mt940|pain.001] [--redact-routing] [--unknown-tags fail|mask] [-o <out>] <file|->
   r88lint preview [--json] [--format auto|bai2|mt940|pain.001] <file|->
   r88lint version`)
@@ -333,4 +337,53 @@ func runPreview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintln(stdout, prev.Notice)
 	return 0
+}
+
+func runISOCode(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("isocode", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	asJSON := fs.Bool("json", false, "emit JSON output")
+	listAll := fs.Bool("list", false, "list all ISO 20022 status reason codes")
+	category := fs.String("category", "", "filter by category")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *listAll || fs.NArg() == 0 {
+		items := isocodes.Search("", *category)
+		if *asJSON {
+			enc := json.NewEncoder(stdout)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(items)
+			return 0
+		}
+		for _, it := range items {
+			fmt.Fprintf(stdout, "%-5s %-12s %-14s %s — %s\n", it.Code, it.Severity, it.Category, it.Name, it.Description)
+		}
+		return 0
+	}
+	code := strings.TrimSpace(fs.Arg(0))
+	if info, ok := isocodes.Lookup(code); ok {
+		if *asJSON {
+			enc := json.NewEncoder(stdout)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(info)
+			return 0
+		}
+		fmt.Fprintf(stdout, "Code:        %s (%s)\nCategory:    %s\nSeverity:    %s\nDescription: %s\nRemediation: %s\n",
+			info.Code, info.Name, info.Category, info.Severity, info.Description, info.Remediation)
+		return 0
+	}
+	if st, ok := isocodes.LookupStatus(code); ok {
+		if *asJSON {
+			enc := json.NewEncoder(stdout)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(st)
+			return 0
+		}
+		fmt.Fprintf(stdout, "Status:      %s (%s)\nSeverity:    %s\nDescription: %s\n",
+			st.Code, st.Name, st.Severity, st.Description)
+		return 0
+	}
+	fmt.Fprintf(stderr, "unknown ISO 20022 code %q\n", code)
+	return 1
 }
