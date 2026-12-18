@@ -71,6 +71,35 @@ func TestRedactPAIN001PreservesMod97AndReconciles(t *testing.T) {
 	if got := redact.SniffFormat([]byte(doc)); got != redact.FormatPAIN001 {
 		t.Fatalf("SniffFormat got %q, want pain.001", got)
 	}
+	prefixedPain001 := `<?xml version="1.0"?><p:Document xmlns:p = 'urn:iso:std:iso:20022:tech:xsd:pain.001.001.09'><p:CstmrCdtTrfInitn/></p:Document>`
+	if got := redact.SniffFormat([]byte(prefixedPain001)); got != redact.FormatPAIN001 {
+		t.Fatalf("SniffFormat prefixed pain.001 got %q, want pain.001", got)
+	}
+	unterminatedNS := `<?xml version="1.0"?><Document xmlns="urn:iso:std:iso:20022:tech:xsd:pain.001.001.09`
+	if got := redact.SniffFormat([]byte(unterminatedNS)); got != redact.FormatPAIN001 {
+		t.Fatalf("SniffFormat unterminated pain.001 xmlns got %q, want pain.001", got)
+	}
+	pain002WithOrgnlPain001 := `<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:pain.002.001.10">
+  <CstmrPmtStsRpt>
+    <GrpHdr><MsgId>PSR-01</MsgId></GrpHdr>
+    <OrgnlGrpInfAndSts>
+      <OrgnlMsgId>PAIN001-ORIG-99</OrgnlMsgId>
+      <OrgnlMsgNmId>pain.001.001.09</OrgnlMsgNmId>
+    </OrgnlGrpInfAndSts>
+  </CstmrPmtStsRpt>
+</Document>`
+	if got := redact.SniffFormat([]byte(pain002WithOrgnlPain001)); got != redact.FormatUnknown {
+		t.Fatalf("SniffFormat on pain.002 with OrgnlMsgNmId=pain.001.001.09 got %q, want unknown", got)
+	}
+	pain002NSOnly := `<?xml version="1.0"?><Document xmlns="urn:iso:std:iso:20022:tech:xsd:pain.002.001.03"><!-- pain.001.001.03 --></Document>`
+	if got := redact.SniffFormat([]byte(pain002NSOnly)); got != redact.FormatUnknown {
+		t.Fatalf("SniffFormat on pain.002 xmlns-only got %q, want unknown", got)
+	}
+	camtMentioningPain001 := `<?xml version="1.0"?><Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08"><BkToCstmrStmt><AddtlStmtInf>pain.001.001.09</AddtlStmtInf></BkToCstmrStmt></Document>`
+	if got := redact.SniffFormat([]byte(camtMentioningPain001)); got != redact.FormatUnknown {
+		t.Fatalf("SniffFormat on camt.053 mentioning pain.001.001.09 got %q, want unknown", got)
+	}
 
 	for _, maskRouting := range []bool{false, true} {
 		var out bytes.Buffer
@@ -251,3 +280,104 @@ func TestRedactPAIN001PreservesMod97AndReconciles(t *testing.T) {
 type painFailReader struct{}
 
 func (painFailReader) Read([]byte) (int, error) { return 0, errors.New("read failed") }
+
+func TestRedactPAIN001AllowlistProxyNarrativeAndSplmtryData(t *testing.T) {
+	rich := `<?xml version="1.0" encoding="UTF-8"?>
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:pain.001.001.09">
+  <CstmrCdtTrfInitn>
+    <GrpHdr>
+      <MsgId>M-ALLOW-1</MsgId>
+      <CreDtTm>2026-12-17T10:00:00Z</CreDtTm>
+      <Authstn><Prtry>SECRET-AUTH-PASSWORD</Prtry></Authstn>
+      <NbOfTxs>1</NbOfTxs>
+      <CtrlSum>100.00</CtrlSum>
+      <InitgPty><Nm>ACME</Nm></InitgPty>
+    </GrpHdr>
+    <PmtInf>
+      <PmtInfId>P-ALLOW-1</PmtInfId>
+      <PmtMtd>TRF</PmtMtd>
+      <PmtTpInf><SvcLvl><Prtry>SEPA-INST</Prtry></SvcLvl></PmtTpInf>
+      <ReqdExctnDt><Dt>2026-12-18</Dt></ReqdExctnDt>
+      <Dbtr>
+        <Nm>ACME CORP</Nm>
+        <Id><OrgId><Othr><Id>ORG-1</Id><Issr>TAX-AUTHORITY-SECRET</Issr></Othr></OrgId></Id>
+        <PstlAdr><TwnNm>BERLIN</TwnNm><TwnLctnNm>CHARLOTTENBURG-SECRET</TwnLctnNm><DstrctNm>MITTE-SECRET</DstrctNm><Ctry>DE</Ctry></PstlAdr>
+      </Dbtr>
+      <DbtrAcct>
+        <Id><IBAN>DE89370400440532013000</IBAN></Id>
+        <Prxy><Tp><Cd>EMAL</Cd></Tp><Id>treasury@acme-secret.example</Id></Prxy>
+      </DbtrAcct>
+      <DbtrAgt><FinInstnId><BICFI>COBADEFFXXX</BICFI></FinInstnId></DbtrAgt>
+      <CdtTrfTxInf>
+        <PmtId><EndToEndId>E2E-1</EndToEndId></PmtId>
+        <Amt><InstdAmt Ccy="EUR">100.00</InstdAmt></Amt>
+        <ChqInstr><ChqNb>CHK-SECRET-9901</ChqNb><MemoFld>MEMO-SECRET-FIELD</MemoFld></ChqInstr>
+        <Cdtr><Nm>SUPPLIER</Nm></Cdtr>
+        <CdtrAcct>
+          <Id><IBAN>FR1420041010050500013M02606</IBAN></Id>
+          <Prxy><Id>+33612345678</Id></Prxy>
+        </CdtrAcct>
+        <InstrForCdtrAgt><Cd>CHQB</Cd><InstrInf>CALL TREASURER AT EXT 7788</InstrInf></InstrForCdtrAgt>
+        <InstrForNxtAgt><InstrInf>NEXT AGENT WIRE INSTRUCTION SECRET</InstrInf></InstrForNxtAgt>
+        <RgltryRptg><DbtCdtrRptgInd>BOTH</DbtCdtrRptgInd><Dtls><Tp>BOP</Tp><Cd>101</Cd><Inf>REGULATORY-SECRET-NOTE</Inf></Dtls></RgltryRptg>
+        <Tax><RefNb>TAX-REF-SECRET-77</RefNb></Tax>
+        <RmtInf>
+          <Strd>
+            <RfrdDocInf><Nb>INV-SECRET-2026-88</Nb><RltdDt>2026-12-01</RltdDt><LineDtls><Id><Nb>LINE-DOC-SECRET-42</Nb></Id><Desc>CONFIDENTIAL LINE ITEM DESCRIPTION</Desc></LineDtls></RfrdDocInf>
+          </Strd>
+        </RmtInf>
+      </CdtTrfTxInf>
+    </PmtInf>
+  </CstmrCdtTrfInitn>
+</Document>`
+
+	var out bytes.Buffer
+	if err := redact.RedactPAIN001(strings.NewReader(rich), &out, redact.Options{Seed: "s-allow"}); err != nil {
+		t.Fatalf("RedactPAIN001 rich XSD leaves failed: %v", err)
+	}
+	red := out.String()
+	for _, canary := range []string{
+		"SECRET-AUTH-PASSWORD", "CHARLOTTENBURG-SECRET", "MITTE-SECRET",
+		"treasury@acme-secret.example", "CHK-SECRET-9901", "MEMO-SECRET-FIELD",
+		"+33612345678", "CALL TREASURER AT EXT 7788", "NEXT AGENT WIRE INSTRUCTION SECRET",
+		"REGULATORY-SECRET-NOTE", "TAX-REF-SECRET-77", "INV-SECRET-2026-88",
+		"LINE-DOC-SECRET-42", "CONFIDENTIAL LINE ITEM DESCRIPTION",
+	} {
+		if strings.Contains(red, canary) {
+			t.Fatalf("RedactPAIN001 leaked XSD PII canary %q:\n%s", canary, red)
+		}
+	}
+	if !strings.Contains(red, "<Cd>CHQB</Cd>") || !strings.Contains(red, "<DbtCdtrRptgInd>BOTH</DbtCdtrRptgInd>") || !strings.Contains(red, "<Prtry>SEPA-INST</Prtry>") || strings.Contains(red, "TAX-AUTHORITY-SECRET") {
+		t.Fatalf("expected structural ISO codes preserved and Issr masked:\n%s", red)
+	}
+	badPrtryParent := strings.Replace(rich, "<PmtMtd>TRF</PmtMtd>", "<PmtMtd>TRF</PmtMtd><CustomParent><Prtry>BAD-PRTRY-LEAK</Prtry></CustomParent>", 1)
+	if err := redact.RedactPAIN001(strings.NewReader(badPrtryParent), &bytes.Buffer{}, redact.Options{UnknownMode: "fail"}); !errors.Is(err, redact.ErrUnknownRecord) {
+		t.Fatalf("expected ErrUnknownRecord on non-allowlisted Prtry parent, got %v", err)
+	}
+
+	// <SplmtryData><Envlp> must fail closed in "fail" mode and deterministically tokenize in "mask" mode.
+	withSplmtry := strings.Replace(rich, "</CstmrCdtTrfInitn>", "<SplmtryData><PlcAndNm>/Document/CstmrCdtTrfInitn</PlcAndNm><Envlp><BankCustom><Cd>VENDOR-SECRET-PAYLOAD</Cd></BankCustom></Envlp></SplmtryData></CstmrCdtTrfInitn>", 1)
+	if err := redact.RedactPAIN001(strings.NewReader(withSplmtry), &bytes.Buffer{}, redact.Options{UnknownMode: "fail"}); !errors.Is(err, redact.ErrUnknownRecord) {
+		t.Fatalf("expected ErrUnknownRecord on SplmtryData in fail mode, got %v", err)
+	}
+	var outSplmtry bytes.Buffer
+	if err := redact.RedactPAIN001(strings.NewReader(withSplmtry), &outSplmtry, redact.Options{Seed: "s", UnknownMode: "mask"}); err != nil {
+		t.Fatalf("RedactPAIN001 SplmtryData mask mode failed: %v", err)
+	}
+	if strings.Contains(outSplmtry.String(), "VENDOR-SECRET-PAYLOAD") || strings.Contains(outSplmtry.String(), "/Document/CstmrCdtTrfInitn") {
+		t.Fatalf("SplmtryData leaked in mask mode:\n%s", outSplmtry.String())
+	}
+
+	// Unrecognized XML text leaf outside SplmtryData fails closed in "fail" mode and masks in "mask" mode.
+	withUnknownTag := strings.Replace(rich, "<PmtMtd>TRF</PmtMtd>", "<PmtMtd>TRF</PmtMtd><VendorProprietaryNote>PROPRIETARY-LEAK-99</VendorProprietaryNote>", 1)
+	if err := redact.RedactPAIN001(strings.NewReader(withUnknownTag), &bytes.Buffer{}, redact.Options{}); !errors.Is(err, redact.ErrUnknownRecord) {
+		t.Fatalf("expected ErrUnknownRecord on unrecognized XML tag in default fail mode, got %v", err)
+	}
+	var outUnk bytes.Buffer
+	if err := redact.RedactPAIN001(strings.NewReader(withUnknownTag), &outUnk, redact.Options{Seed: "s", UnknownMode: "mask"}); err != nil {
+		t.Fatalf("RedactPAIN001 unknown tag mask mode failed: %v", err)
+	}
+	if strings.Contains(outUnk.String(), "PROPRIETARY-LEAK-99") {
+		t.Fatalf("unrecognized XML tag leaked in mask mode:\n%s", outUnk.String())
+	}
+}

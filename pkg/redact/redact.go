@@ -85,8 +85,8 @@ func SniffFormat(raw []byte) Format {
 		head = head[:2048]
 	}
 	if bytes.HasPrefix(trimmed, []byte("<")) {
-		upperHead := bytes.ToUpper(head)
-		if bytes.Contains(upperHead, []byte("PAIN.001.001.")) || bytes.Contains(upperHead, []byte("CSTMRCDTTRFINITN")) {
+		upperHead := strings.ToUpper(string(head))
+		if isPAIN001XMLHeader(upperHead) {
 			return FormatPAIN001
 		}
 		return FormatUnknown
@@ -103,6 +103,54 @@ func SniffFormat(raw []byte) Format {
 		return FormatBAI2
 	}
 	return FormatUnknown
+}
+
+func isPAIN001XMLHeader(upper string) bool {
+	if strings.Contains(upper, "CSTMRPMTSTS") || hasXMLNamespace(upper, "PAIN.002") {
+		return false
+	}
+	return strings.Contains(upper, "<CSTMRCDTTRFINITN") ||
+		strings.Contains(upper, ":CSTMRCDTTRFINITN") ||
+		hasXMLNamespace(upper, "PAIN.001.001.")
+}
+
+func hasXMLNamespace(upper, substr string) bool {
+	off := 0
+	for {
+		idx := strings.Index(upper[off:], "XMLNS")
+		if idx < 0 {
+			return false
+		}
+		p := off + idx + len("XMLNS")
+		if p < len(upper) && upper[p] == ':' {
+			p++
+			for p < len(upper) && ((upper[p] >= 'A' && upper[p] <= 'Z') || (upper[p] >= '0' && upper[p] <= '9') || upper[p] == '_' || upper[p] == '-' || upper[p] == '.') {
+				p++
+			}
+		}
+		for p < len(upper) && (upper[p] == ' ' || upper[p] == '\t' || upper[p] == '\r' || upper[p] == '\n') {
+			p++
+		}
+		if p < len(upper) && upper[p] == '=' {
+			p++
+			for p < len(upper) && (upper[p] == ' ' || upper[p] == '\t' || upper[p] == '\r' || upper[p] == '\n') {
+				p++
+			}
+			if p < len(upper) && (upper[p] == '"' || upper[p] == '\'') {
+				q := upper[p]
+				p++
+				end := strings.IndexByte(upper[p:], q)
+				val := upper[p:]
+				if end >= 0 {
+					val = upper[p : p+end]
+				}
+				if strings.Contains(val, substr) {
+					return true
+				}
+			}
+		}
+		off += idx + len("XMLNS")
+	}
 }
 
 // RedactAuto detects BAI2 or MT940 and writes the redacted statement to w.
