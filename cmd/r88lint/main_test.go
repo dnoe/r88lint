@@ -25,7 +25,7 @@ func TestCLISubcommands(t *testing.T) {
 		t.Fatalf("help failed (%d): %s", code, out.String())
 	}
 	out.Reset()
-	if code := run([]string{"version"}, strings.NewReader(""), &out, &errBuf); code != 0 || !strings.Contains(out.String(), "r88lint") {
+	if code := run([]string{"version"}, strings.NewReader(""), &out, &errBuf); code != 0 || !strings.Contains(out.String(), "r88lint 0.1.2") {
 		t.Fatalf("version failed (%d): %s", code, out.String())
 	}
 	out.Reset()
@@ -204,6 +204,113 @@ func TestCLISubcommands(t *testing.T) {
 	out.Reset()
 	if code := run([]string{"redact", "--format", "pain.001", "--redact-routing", "-"}, strings.NewReader(painXML), &out, &errBuf); code != 0 || strings.Contains(out.String(), "SECRET") {
 		t.Fatalf("redact pain.001 failed (%d): %s %s", code, out.String(), errBuf.String())
+	}
+
+	// Trailing flags, extra positional args, check/preview -h pain.001 help, isocode subcommand, and auditAuto fail-closed on camt.053/pain.002/NACHA.
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"check", "-h"}, strings.NewReader(""), &out, &errBuf); code != 2 || !strings.Contains(errBuf.String(), "pain.001") {
+		t.Fatalf("expected check -h to mention pain.001, code=%d err=%s", code, errBuf.String())
+	}
+	errBuf.Reset()
+	if code := run([]string{"preview", "-h"}, strings.NewReader(""), &out, &errBuf); code != 2 || !strings.Contains(errBuf.String(), "pain.001") {
+		t.Fatalf("expected preview -h to mention pain.001, code=%d err=%s", code, errBuf.String())
+	}
+
+	// Trailing flags after positional argument must work rather than being silently ignored.
+	trailingOut := filepath.Join(t.TempDir(), "trailing.bai")
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"redact", jpm, "-o", trailingOut, "--redact-routing", "--seed=trail-seed"}, strings.NewReader(""), &out, &errBuf); code != 0 || out.Len() != 0 {
+		t.Fatalf("trailing flags redact failed: code=%d stdoutLen=%d err=%s", code, out.Len(), errBuf.String())
+	}
+	if b, err := os.ReadFile(trailingOut); err != nil || len(b) == 0 {
+		t.Fatalf("expected trailing -o file written: err=%v", err)
+	}
+	out.Reset()
+	if code := run([]string{"check", jpm, "--json"}, strings.NewReader(""), &out, &errBuf); code != 0 || !strings.Contains(out.String(), `"reconciled": true`) {
+		t.Fatalf("check trailing --json failed (%d): %s", code, out.String())
+	}
+
+	// Extra positional arguments must fail closed with exit code 2 across all subcommands.
+	for _, badArgs := range [][]string{
+		{"check", jpm, mt},
+		{"check", "--", jpm, mt},
+		{"preview", jpm, mt},
+		{"redact", jpm, mt},
+		{"explain", "165", "175"},
+		{"explain", "--list", "165"},
+		{"isocode", "AC04", "RJCT"},
+		{"isocode", "--list", "AC04"},
+	} {
+		out.Reset()
+		errBuf.Reset()
+		if code := run(badArgs, strings.NewReader(""), &out, &errBuf); code != 2 {
+			t.Fatalf("expected exit 2 for extra args %v, got %d (err=%s)", badArgs, code, errBuf.String())
+		}
+	}
+
+	// isocode subcommand: --list, --category status (including all 9 status codes), lookup reason + status, unknown exit 1, zero-match JSON [].
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"isocode", "--list"}, strings.NewReader(""), &out, &errBuf); code != 0 || !strings.Contains(out.String(), "AC04") || !strings.Contains(out.String(), "RJCT") {
+		t.Fatalf("isocode --list failed (%d): %s", code, out.String())
+	}
+	out.Reset()
+	if code := run([]string{"isocode", "--category", "status", "--json"}, strings.NewReader(""), &out, &errBuf); code != 0 {
+		t.Fatalf("isocode --category status --json failed (%d): %s", code, errBuf.String())
+	}
+	for _, stCode := range []string{"ACCP", "ACSC", "ACSP", "ACTC", "ACWC", "PART", "PDNG", "RCVD", "RJCT"} {
+		if !strings.Contains(out.String(), `"`+stCode+`"`) {
+			t.Fatalf("missing status code %s in isocode --category status output: %s", stCode, out.String())
+		}
+	}
+	out.Reset()
+	if code := run([]string{"isocode", "--category", "no-such-category", "--json"}, strings.NewReader(""), &out, &errBuf); code != 0 || strings.TrimSpace(out.String()) != "[]" {
+		t.Fatalf("expected [] for zero-match isocode --json, got code=%d out=%q", code, out.String())
+	}
+	out.Reset()
+	if code := run([]string{"isocode", "AC04"}, strings.NewReader(""), &out, &errBuf); code != 0 || !strings.Contains(out.String(), "ClosedAccountNumber") {
+		t.Fatalf("isocode AC04 failed (%d): %s", code, out.String())
+	}
+	out.Reset()
+	if code := run([]string{"isocode", "AC04", "--json"}, strings.NewReader(""), &out, &errBuf); code != 0 || !strings.Contains(out.String(), `"ClosedAccountNumber"`) {
+		t.Fatalf("isocode AC04 --json failed (%d): %s", code, out.String())
+	}
+	out.Reset()
+	if code := run([]string{"isocode", "RJCT"}, strings.NewReader(""), &out, &errBuf); code != 0 || !strings.Contains(out.String(), "Rejected") {
+		t.Fatalf("isocode RJCT failed (%d): %s", code, out.String())
+	}
+	out.Reset()
+	if code := run([]string{"isocode", "RJCT", "--json"}, strings.NewReader(""), &out, &errBuf); code != 0 || !strings.Contains(out.String(), `"Rejected"`) {
+		t.Fatalf("isocode RJCT --json failed (%d): %s", code, out.String())
+	}
+	if code := run([]string{"isocode", "ZZZZ"}, strings.NewReader(""), &out, &errBuf); code != 1 {
+		t.Fatalf("isocode unknown exit=%d, want 1", code)
+	}
+	if code := run([]string{"isocode", "--badflag"}, strings.NewReader(""), &out, &errBuf); code != 2 {
+		t.Fatalf("isocode --badflag exit=%d, want 2", code)
+	}
+
+	// check & preview --format auto must fail closed with exit 2 on unsupported XML (camt.053, pain.002) and NACHA ACH,
+	// while still auditing bare MT940/BAI2 fragments without 01,/:20: headers as exit 1.
+	unsupportedPayloads := []string{
+		`<?xml version="1.0"?><Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08"><BkToCstmrStmt/></Document>`,
+		`<?xml version="1.0"?><Document xmlns="urn:iso:std:iso:20022:tech:xsd:pain.002.001.10"><CstmrPmtStsRpt/></Document>`,
+		"101 021000021 1234567892612080900A094101BANK                   COMPANY                        \n",
+	}
+	for _, sample := range unsupportedPayloads {
+		for _, sub := range []string{"check", "preview"} {
+			out.Reset()
+			errBuf.Reset()
+			if code := run([]string{sub, "-"}, strings.NewReader(sample), &out, &errBuf); code != 2 || !strings.Contains(errBuf.String(), "unsupported") {
+				t.Fatalf("expected %s exit 2 on unsupported input %q, got code=%d out=%q err=%q", sub, sample[:20], code, out.String(), errBuf.String())
+			}
+		}
+	}
+	out.Reset()
+	if code := run([]string{"check", "-"}, strings.NewReader(":25:DE89370400440532013000\n:62F:C261208EUR0,00\n"), &out, &errBuf); code != 1 {
+		t.Fatalf("expected bare MT940 fragment missing :20:/:60F: to return exit 1, got %d", code)
 	}
 
 	// Max input size check (temporary low limit)

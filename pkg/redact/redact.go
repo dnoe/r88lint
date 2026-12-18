@@ -666,7 +666,12 @@ func redactMT940Stream(stream *lexer.MT940Stream, w io.Writer, opts Options, unk
 				parts := strings.SplitN(tag.Value, "\n", 2)
 				masked := token("IBAN", parts[0], seed, 12)
 				if len(parts) == 2 && strings.TrimSpace(parts[1]) != "" {
-					masked += le + token("BIC", parts[1], seed, 8)
+					bicLine := strings.TrimSpace(parts[1])
+					if opts.RedactRouting {
+						masked += le + iban.SyntheticBIC(bicLine, seed)
+					} else {
+						masked += le + bicLine
+					}
 				}
 				out.WriteString(":25P:" + masked + le)
 			case "61":
@@ -755,13 +760,13 @@ func redactMT940HeaderLine(line, seed string, redactRouting bool) string {
 		switch {
 		case strings.HasPrefix(blk, "{3:"):
 			out.WriteString(redactMT940Block3(blk, seed))
-		case redactRouting && strings.HasPrefix(blk, "{1:F01") && len(blk) >= 19:
+		case redactRouting && (strings.HasPrefix(blk, "{1:F01") || strings.HasPrefix(blk, "{1:F21")) && len(blk) >= 19:
 			lt := synthLT12(blk[6:18], seed)
 			out.WriteString(blk[:6] + lt + blk[18:])
-		case redactRouting && strings.HasPrefix(blk, "{2:I940") && len(blk) >= 20:
+		case redactRouting && (strings.HasPrefix(blk, "{2:I940") || strings.HasPrefix(blk, "{2:I950")) && len(blk) >= 20:
 			lt := synthLT12(blk[7:19], seed)
 			out.WriteString(blk[:7] + lt + blk[19:])
-		case redactRouting && strings.HasPrefix(blk, "{2:O940") && len(blk) >= 30:
+		case redactRouting && (strings.HasPrefix(blk, "{2:O940") || strings.HasPrefix(blk, "{2:O950")) && len(blk) >= 30:
 			lt := synthLT12(blk[17:29], seed)
 			out.WriteString(blk[:17] + lt + blk[29:])
 		default:

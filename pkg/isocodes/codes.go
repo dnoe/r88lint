@@ -146,12 +146,26 @@ func AllStatuses() []StatusInfo {
 	return out
 }
 
-// Search filters reason codes by optional query (matching code, name, description, remediation) and category.
+// Search filters ISO 20022 reason codes and payment/group status codes by optional query
+// (matching code, name, category, description, remediation) and category (including "status").
+// Always returns a non-nil slice so JSON marshaling emits [] rather than null.
 func Search(query, category string) []CodeInfo {
 	q := strings.ToLower(strings.TrimSpace(query))
 	cat := strings.ToLower(strings.TrimSpace(category))
-	var out []CodeInfo
-	for _, item := range All() {
+	candidates := All()
+	for _, st := range AllStatuses() {
+		candidates = append(candidates, CodeInfo{
+			Code:        st.Code,
+			Name:        st.Name,
+			Category:    "status",
+			Severity:    st.Severity,
+			Description: st.Description,
+		})
+	}
+	sort.Slice(candidates, func(i, j int) bool { return candidates[i].Code < candidates[j].Code })
+
+	out := make([]CodeInfo, 0)
+	for _, item := range candidates {
 		if cat != "" && item.Category != cat {
 			continue
 		}

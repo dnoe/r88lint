@@ -364,7 +364,7 @@ func TestMT940EdgeAndErrorPaths(t *testing.T) {
 		t.Fatalf("expected valid 4-char txType 'S103', got (%+v, %v)", tx, err)
 	}
 
-	// Zero-PII diagnostic safety (NIT-450): malformed raw tokens must never appear in audit errors/warnings.
+	// Zero-PII diagnostic safety: malformed raw tokens must never appear in audit errors/warnings.
 	piiBAI := "01,S,R,261208,0800,1,,,2/\n02,R,O,1,261208,2359,USD,2/\n03,ACT_CANARY,USD,ABC_PII,100,,Z/\n16,JOHN_DOE_SSN_123456789,ACCT_9876543210/\n49,100,BAD49CNT/\n98,100,BAD98ACT,BAD98REC/\n99,100,BAD99GRP,BAD99REC/\n"
 	repPIIB, err := audit.AuditBAI2(strings.NewReader(piiBAI))
 	if err != nil {
@@ -390,7 +390,7 @@ func TestMT940EdgeAndErrorPaths(t *testing.T) {
 		}
 	}
 
-	// Wave B regressions (NIT-452 & NIT-453):
+	// Post-99 and summary/funds regressions:
 	// 1. Post-99 injected groups and illegal 49/98/99 continuations must fail closed.
 	post99 := strings.Join([]string{
 		"01,S,R,261208,0800,1,,,2/",
@@ -413,7 +413,7 @@ func TestMT940EdgeAndErrorPaths(t *testing.T) {
 		t.Fatalf("expected illegal trailer 88 failure, got %+v", repTr.Errors)
 	}
 
-	// 2. ZBA 03->88 empty funds_type preservation (NIT-452).
+	// 2. ZBA 03->88 empty funds_type preservation.
 	zba03 := strings.Join([]string{
 		"01,S,R,261208,0800,1,,,2/",
 		"02,R,O,1,261208,2359,USD,2/",
@@ -467,7 +467,7 @@ func TestMT940EdgeAndErrorPaths(t *testing.T) {
 }
 
 func TestWaveCMT940AuditRegressions(t *testing.T) {
-	// 1. Multi-page MT940 continuity (NIT-455): dropped page 2, :62M: != :60M:, unclosed :62M:, :60F: after :62M:, standalone :60M:.
+	// 1. Multi-page MT940 continuity: dropped page 2, :62M: != :60M:, unclosed :62M:, :60F: after :62M:, standalone :60M:.
 	droppedPage := strings.Join([]string{
 		":20:P1", ":25:DE89", ":28C:00042/001", ":60F:C261208EUR100,00", ":62M:C261208EUR100,00",
 		":20:P3", ":25:DE89", ":28C:00042/003", ":60M:C261208EUR100,00", ":62F:C261208EUR100,00",
@@ -528,7 +528,7 @@ func TestWaveCMT940AuditRegressions(t *testing.T) {
 		}
 	}
 
-	// 3. :61: Subfield 9 separation, strict 15d & 1!a3!c & calendar date checks (NIT-456).
+	// 3. :61: Subfield 9 separation, strict 15d & 1!a3!c & calendar date checks.
 	tx2Line, err := audit.ParseMT940Tx61(1, "2612081208C250,50NTRFNONREF//BK1\n/OCMT/USD27,00//CHGS/EUR2,00/", 2)
 	if err != nil || tx2Line.RawRef != "NONREF//BK1" || tx2Line.SupplementaryDetails != "/OCMT/USD27,00//CHGS/EUR2,00/" {
 		t.Fatalf("unexpected 2-line :61: parse: tx=%+v err=%v", tx2Line, err)

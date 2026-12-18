@@ -1,4 +1,4 @@
-VERSION ?= v0.1.0
+VERSION ?= v0.1.2
 DIST_DIR ?= dist
 
 .PHONY: test race coverage fuzz bench build-all clean

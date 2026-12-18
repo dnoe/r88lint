@@ -16,7 +16,7 @@ import (
 	"github.com/dnoe/r88lint/pkg/redact"
 )
 
-var version = "0.1.0"
+var version = "0.1.2"
 
 var maxInputBytes int64 = 64 * 1024 * 1024
 
@@ -88,16 +88,70 @@ func readInput(path string, stdin io.Reader) ([]byte, error) {
 	return raw, nil
 }
 
+func parseInterspersedFlags(fs *flag.FlagSet, args []string) ([]string, error) {
+	var flagArgs, posArgs []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			posArgs = append(posArgs, args[i+1:]...)
+			break
+		}
+		if len(a) > 1 && a[0] == '-' {
+			flagArgs = append(flagArgs, a)
+			name := strings.TrimLeft(a, "-")
+			if !strings.Contains(name, "=") {
+				if f := fs.Lookup(name); f != nil {
+					isBool := false
+					if bf, ok := f.Value.(interface{ IsBoolFlag() bool }); ok && bf.IsBoolFlag() {
+						isBool = true
+					}
+					if !isBool && i+1 < len(args) {
+						i++
+						flagArgs = append(flagArgs, args[i])
+					}
+				}
+			}
+			continue
+		}
+		posArgs = append(posArgs, a)
+	}
+	if err := fs.Parse(flagArgs); err != nil {
+		return nil, err
+	}
+	posArgs = append(posArgs, fs.Args()...)
+	return posArgs, nil
+}
+
+func sniffFallbackFormat(raw []byte) string {
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF}))
+	for _, p := range []string{"02,", "03,", "16,", "49,", "88,", "98,", "99,"} {
+		if bytes.HasPrefix(trimmed, []byte(p)) {
+			return "bai2"
+		}
+	}
+	for _, p := range []string{":21:", ":25:", ":25P:", ":28:", ":28C:", ":60F:", ":60M:", ":61:", ":62F:", ":62M:"} {
+		if bytes.HasPrefix(trimmed, []byte(p)) {
+			return "mt940"
+		}
+	}
+	return ""
+}
+
 func auditAuto(raw []byte, format string) (*audit.Report, error) {
 	f := strings.ToLower(strings.TrimSpace(format))
 	if f == "" || f == "auto" {
 		switch redact.SniffFormat(raw) {
+		case redact.FormatBAI2:
+			f = "bai2"
 		case redact.FormatMT940:
 			f = "mt940"
 		case redact.FormatPAIN001:
 			f = "pain.001"
 		default:
-			f = "bai2"
+			f = sniffFallbackFormat(raw)
+			if f == "" {
+				return nil, fmt.Errorf("unsupported or unrecognized statement format (r88lint supports bai2, mt940, and pain.001; use record88.dev /v1/lint for camt.052/053/054, pain.002, and NACHA)")
+			}
 		}
 	}
 	switch f {
@@ -116,13 +170,18 @@ func runCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("check", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	asJSON := fs.Bool("json", false, "emit JSON report")
-	format := fs.String("format", "auto", "statement format: auto, bai2, mt940")
-	if err := fs.Parse(args); err != nil {
+	format := fs.String("format", "auto", "statement format: auto, bai2, mt940, pain.001")
+	pos, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "unexpected extra argument %q (pass a single file path or '-')\n", pos[1])
 		return 2
 	}
 	path := "-"
-	if fs.NArg() > 0 {
-		path = fs.Arg(0)
+	if len(pos) == 1 {
+		path = pos[0]
 	}
 	raw, err := readInput(path, stdin)
 	if err != nil {
@@ -171,10 +230,15 @@ func runExplain(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	asJSON := fs.Bool("json", false, "emit JSON")
 	listAll := fs.Bool("list", false, "list all standard BAI2 codes")
-	if err := fs.Parse(args); err != nil {
+	pos, err := parseInterspersedFlags(fs, args)
+	if err != nil {
 		return 2
 	}
 	if *listAll {
+		if len(pos) > 0 {
+			fmt.Fprintf(stderr, "unexpected argument %q with --list\n", pos[0])
+			return 2
+		}
 		all := baicodes.All()
 		if *asJSON {
 			enc := json.NewEncoder(stdout)
@@ -187,11 +251,15 @@ func runExplain(args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
-	if fs.NArg() == 0 {
+	if len(pos) == 0 {
 		fmt.Fprintln(stderr, "usage: r88lint explain [--json] [--list] <code>")
 		return 2
 	}
-	code := strings.TrimSpace(fs.Arg(0))
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "unexpected extra argument %q (expected a single BAI2 code)\n", pos[1])
+		return 2
+	}
+	code := strings.TrimSpace(pos[0])
 	info, ok := baicodes.Lookup(code)
 	if !ok {
 		fmt.Fprintf(stderr, "unknown BAI2 code %q\n", code)
@@ -218,7 +286,12 @@ func runRedact(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	redactRouting := fs.Bool("redact-routing", false, "also mask public BIC/ABA routing codes on XML formats")
 	unknownTags := fs.String("unknown-tags", "fail", "handling for unrecognized records/tags: fail, mask")
 	outPath := fs.String("o", "", "output file path (defaults to stdout)")
-	if err := fs.Parse(args); err != nil {
+	pos, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "unexpected extra argument %q (pass a single file path or '-')\n", pos[1])
 		return 2
 	}
 	mode := strings.ToLower(strings.TrimSpace(*unknownTags))
@@ -227,8 +300,8 @@ func runRedact(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 	path := "-"
-	if fs.NArg() > 0 {
-		path = fs.Arg(0)
+	if len(pos) == 1 {
+		path = pos[0]
 	}
 	raw, err := readInput(path, stdin)
 	if err != nil {
@@ -284,13 +357,18 @@ func runPreview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("preview", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	asJSON := fs.Bool("json", false, "emit JSON structural preview")
-	format := fs.String("format", "auto", "statement format: auto, bai2, mt940")
-	if err := fs.Parse(args); err != nil {
+	format := fs.String("format", "auto", "statement format: auto, bai2, mt940, pain.001")
+	pos, err := parseInterspersedFlags(fs, args)
+	if err != nil {
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "unexpected extra argument %q (pass a single file path or '-')\n", pos[1])
 		return 2
 	}
 	path := "-"
-	if fs.NArg() > 0 {
-		path = fs.Arg(0)
+	if len(pos) == 1 {
+		path = pos[0]
 	}
 	raw, err := readInput(path, stdin)
 	if err != nil {
@@ -343,12 +421,21 @@ func runISOCode(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("isocode", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	asJSON := fs.Bool("json", false, "emit JSON output")
-	listAll := fs.Bool("list", false, "list all ISO 20022 status reason codes")
+	listAll := fs.Bool("list", false, "list all ISO 20022 status and reason codes")
 	category := fs.String("category", "", "filter by category")
-	if err := fs.Parse(args); err != nil {
+	pos, err := parseInterspersedFlags(fs, args)
+	if err != nil {
 		return 2
 	}
-	if *listAll || fs.NArg() == 0 {
+	if *listAll && len(pos) > 0 {
+		fmt.Fprintf(stderr, "unexpected argument %q with --list\n", pos[0])
+		return 2
+	}
+	if len(pos) > 1 {
+		fmt.Fprintf(stderr, "unexpected extra argument %q (expected at most one ISO 20022 code)\n", pos[1])
+		return 2
+	}
+	if *listAll || len(pos) == 0 {
 		items := isocodes.Search("", *category)
 		if *asJSON {
 			enc := json.NewEncoder(stdout)
@@ -361,7 +448,7 @@ func runISOCode(args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
-	code := strings.TrimSpace(fs.Arg(0))
+	code := strings.TrimSpace(pos[0])
 	if info, ok := isocodes.Lookup(code); ok {
 		if *asJSON {
 			enc := json.NewEncoder(stdout)

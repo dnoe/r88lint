@@ -224,7 +224,7 @@ func TestLexerReviewEdgeCasesAndBOM(t *testing.T) {
 		t.Fatalf("expected scanner error on >1MiB MT940 line")
 	}
 
-	// Wave C FIN framing (NIT-456): concatenated -}{1:...{4::20:MSG2, standalone {5:{CHK:...}}, indented '-', and ':15:30' inside :86:.
+	// SWIFT FIN framing: concatenated -}{1:...{4::20:MSG2, standalone {5:{CHK:...}}, indented '-', and ':15:30' inside :86:.
 	finConcat := strings.Join([]string{
 		"{1:F01TEST}{2:I940TEST}{4:",
 		":20:MSG1",

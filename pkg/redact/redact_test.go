@@ -286,14 +286,33 @@ func TestRedactReviewRegressionsAndFuzzCoverage(t *testing.T) {
 		t.Fatalf("SniffFormat \\r:20:/\\n:60M: got %q", got)
 	}
 
-	// NIT-450: :25P:, unknown record/tag fail vs mask, invalid UnknownMode, empty streams, and 02/16->88 continuations.
-	mt25p := "{2:I940CORPDEFFXXXXN}\n{4:\n:20:REF99\n:25P:DE89370400440532013000\nDEUTDEFFXXX\n:60M:C261208EUR100,00\n:62M:C261208EUR100,00\n:64:C261208EUR100,00\n-}\n"
-	var mt25pOut bytes.Buffer
-	if fmtType, err := redact.RedactAuto(strings.NewReader(mt25p), &mt25pOut, redact.Options{Seed: "s"}); err != nil || fmtType != redact.FormatMT940 {
-		t.Fatalf("RedactAuto :25P: failed: fmt=%s err=%v", fmtType, err)
+	// :25P: preserves line-2 BIC when RedactRouting=false and synthesizes a valid ISO 9362 BIC when RedactRouting=true;
+	// {1:F21...}, {2:I950...}, and {2:O950...} LT headers are also masked when RedactRouting=true.
+	mt25p := "{1:F21BANKDEFFXXXX0000000000}{2:I950CORPDEFFXXXXN}\n{4:\n:20:REF99\n:25P:DE89370400440532013000\nDEUTDEFFXXX\n:60M:C261208EUR100,00\n:62M:C261208EUR100,00\n:64:C261208EUR100,00\n-}\n"
+	var mt25pKeep, mt25pMask bytes.Buffer
+	if fmtType, err := redact.RedactAuto(strings.NewReader(mt25p), &mt25pKeep, redact.Options{Seed: "s", RedactRouting: false}); err != nil || fmtType != redact.FormatMT940 {
+		t.Fatalf("RedactAuto :25P: keep routing failed: fmt=%s err=%v", fmtType, err)
 	}
-	if strings.Contains(mt25pOut.String(), "DE89370400440532013000") || strings.Contains(mt25pOut.String(), "DEUTDEFFXXX") || !strings.Contains(mt25pOut.String(), ":25P:IBAN_") || !strings.Contains(mt25pOut.String(), "BIC_") {
-		t.Fatalf("unexpected :25P: redaction:\n%s", mt25pOut.String())
+	if strings.Contains(mt25pKeep.String(), "DE89370400440532013000") || !strings.Contains(mt25pKeep.String(), ":25P:IBAN_") || !strings.Contains(mt25pKeep.String(), "\nDEUTDEFFXXX\n") {
+		t.Fatalf("expected :25P: line-2 BIC preserved when RedactRouting=false:\n%s", mt25pKeep.String())
+	}
+	if fmtType, err := redact.RedactAuto(strings.NewReader(mt25p), &mt25pMask, redact.Options{Seed: "s", RedactRouting: true}); err != nil || fmtType != redact.FormatMT940 {
+		t.Fatalf("RedactAuto :25P: mask routing failed: fmt=%s err=%v", fmtType, err)
+	}
+	for _, bicCanary := range []string{"DE89370400440532013000", "DEUTDEFF", "BANKDEFF", "CORPDEFF", "BIC_"} {
+		if strings.Contains(mt25pMask.String(), bicCanary) {
+			t.Fatalf("RedactRouting=true leaked or corrupted BIC (%q):\n%s", bicCanary, mt25pMask.String())
+		}
+	}
+	mt950Out := "{1:F21HSBCGB2LXXXX1234123456}{2:O9501200261208BARCGB22XXXX12341234562612081201N}{4:\n:20:R950\n:25P:GB29NWBK60161331926819\nNWBKGB2L\n:60F:C261208GBP10,00\n:62F:C261208GBP10,00\n-}\n"
+	var mt950Buf bytes.Buffer
+	if err := redact.RedactMT940(strings.NewReader(mt950Out), &mt950Buf, redact.Options{Seed: "s", RedactRouting: true}); err != nil {
+		t.Fatalf("RedactMT940 O950 failed: %v", err)
+	}
+	for _, c := range []string{"HSBCGB2L", "BARCGB22", "NWBKGB2L", "GB29NWBK60161331926819"} {
+		if strings.Contains(mt950Buf.String(), c) {
+			t.Fatalf("RedactMT940 O950 leaked %q:\n%s", c, mt950Buf.String())
+		}
 	}
 
 	mtUnk := ":20:R1\n:25:DE89PRIVATE\n:60F:C261208EUR10,00\n:90D:SECRET_UNK_TAG\n:62F:C261208EUR10,00\n"
