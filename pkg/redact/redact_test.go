@@ -402,8 +402,8 @@ func TestRedactReviewRegressionsAndFuzzCoverage(t *testing.T) {
 	if strings.Contains(mtOut.String(), "SECRET_LEAK") || strings.Contains(mtOut.String(), "111111") {
 		t.Fatalf("MT940 leaked PII:\n%s", mtOut.String())
 	}
-	if !strings.Contains(mtOut.String(), "261208C10,00NT\n") || !strings.Contains(mtOut.String(), "\n-\n") {
-		t.Fatalf("expected synthetic '-' and short txType preserved:\n%s", mtOut.String())
+	if strings.Contains(mtOut.String(), "261208C10,00NT\n") || !strings.Contains(mtOut.String(), "261208C10,00R_") || !strings.Contains(mtOut.String(), "\n-\n") {
+		t.Fatalf("expected synthetic '-' and non-SWIFT 2-char txType masked:\n%s", mtOut.String())
 	}
 
 	// Write error propagation
@@ -522,6 +522,169 @@ func TestRedactBytesParityAndValidation(t *testing.T) {
 	}
 	if err := redact.RedactMT940Bytes(mt, &bytes.Buffer{}, redact.Options{UnknownMode: "bogus"}); err == nil {
 		t.Fatalf("expected invalid UnknownMode error from RedactMT940Bytes")
+	}
+}
+
+func TestRedactStrictNoCleartextLeaks(t *testing.T) {
+	// 1. BAI2 Record 16 with omitted funds_type before '/', bank-specific funds code, or malformed V/S/D
+	// must NEVER leak Record 16 or 88 continuations in cleartext.
+	bai16Cases := []struct {
+		name     string
+		input    string
+		canaries []string
+		failErr  bool
+	}{
+		{
+			name: "16_omitted_funds_then_88_narrative",
+			input: "01,SND,RCV,261208,0800,1,,,2/\n02,RCV,ORG,1,261208,2359,USD,2/\n03,999888,USD,010,1000,,Z/\n" +
+				"16,165,250000/\n88,ORIG CO NAME=JANE_DOE_CORP SSN=123-45-6789/\n49,251000,3/\n98,251000,1,5/\n99,251000,1,7/\n",
+			canaries: []string{"JANE_DOE_CORP", "123-45-6789"},
+			failErr:  false,
+		},
+		{
+			name: "16_bank_specific_funds_code_F",
+			input: "01,SND,RCV,261208,0800,1,,,2/\n02,RCV,ORG,1,261208,2359,USD,2/\n03,999888,USD,010,1000,,Z/\n" +
+				"16,165,250000,F,JPMREF99,CUSTREF99,WIRE TO JANE_DOE/\n88,CONT_SECRET_ALICE/\n49,251000,3/\n98,251000,1,5/\n99,251000,1,7/\n",
+			canaries: []string{"JPMREF99", "CUSTREF99", "JANE_DOE", "CONT_SECRET_ALICE"},
+			failErr:  true,
+		},
+		{
+			name: "16_malformed_V_funds",
+			input: "01,SND,RCV,261208,0800,1,,,2/\n02,RCV,ORG,1,261208,2359,USD,2/\n03,999888,USD,010,1000,,Z/\n" +
+				"16,195,50000,V,,,JPMREF77,CUSTREF77,WIRE TO JANE_DOE/\n88,BENEFICIARY_SECRET/\n49,51000,3/\n98,51000,1,5/\n99,51000,1,7/\n",
+			canaries: []string{"JPMREF77", "CUSTREF77", "JANE_DOE", "BENEFICIARY_SECRET"},
+			failErr:  true,
+		},
+		{
+			name: "01_alphanumeric_file_id_and_empty_88_before_receiver",
+			input: "01,SND,/\n88/\n88,021000021,261208,0800,ACME_FILE_SECRET,,,2/\n" +
+				"01,S2,R2,261208,0800,LINE0_FILE_SECRET,,,2/\n" +
+				"02,RCV,/\n88/\n88,998877665,1,261208,2359,USD,2/\n" +
+				"03, /\n88,1122334455,USD,010,1000,,Z/\n" +
+				"49,1000,2/\n98,1000,1,4/\n99,1000,1,6/\n",
+			canaries: []string{"021000021", "ACME_FILE_SECRET", "LINE0_FILE_SECRET", "998877665", "1122334455"},
+			failErr:  false,
+		},
+		{
+			name: "03_non_integer_item_count_and_non_deferred_88_leak",
+			input: "01,SND,RCV,261208,0800,1,,,2/\n02,RCV,ORG,1,261208,2359,USD,2/\n" +
+				"03,123456,USD,010,1000,JANE_DOE_CNT,Z/\n88,FREEFORM_SECRET_03/\n" +
+				"49,1000,3/\n98,1000,1,5/\n99,1000,1,7/\n",
+			canaries: []string{"JANE_DOE_CNT", "FREEFORM_SECRET_03"},
+			failErr:  true,
+		},
+		{
+			name: "49_98_99_trailing_extra_fields",
+			input: "01,SND,RCV,261208,0800,1,,,2/\n02,RCV,ORG,1,261208,2359,USD,2/\n03,123456,USD,010,1000,,Z/\n" +
+				"49,1000,2,TRAILER_PII_49/\n98,1000,1,4,TRAILER_PII_98/\n99,1000,1,6,TRAILER_PII_99/\n",
+			canaries: []string{"TRAILER_PII_49", "TRAILER_PII_98", "TRAILER_PII_99"},
+			failErr:  true,
+		},
+	}
+
+	for _, tc := range bai16Cases {
+		t.Run("bai2_"+tc.name, func(t *testing.T) {
+			var failOut bytes.Buffer
+			err := redact.RedactBAI2(strings.NewReader(tc.input), &failOut, redact.Options{Seed: "s", UnknownMode: "fail"})
+			if tc.failErr {
+				if !errors.Is(err, redact.ErrUnknownRecord) || failOut.Len() != 0 {
+					t.Fatalf("fail mode: expected ErrUnknownRecord with 0 bytes written, got err=%v out=%q", err, failOut.String())
+				}
+			} else {
+				if err != nil {
+					t.Fatalf("fail mode unexpected err: %v", err)
+				}
+				for _, c := range tc.canaries {
+					if strings.Contains(failOut.String(), c) {
+						t.Fatalf("fail mode leaked canary %q:\n%s", c, failOut.String())
+					}
+				}
+			}
+
+			var maskOut bytes.Buffer
+			if err := redact.RedactBAI2(strings.NewReader(tc.input), &maskOut, redact.Options{Seed: "s", UnknownMode: "mask"}); err != nil {
+				t.Fatalf("mask mode unexpected err: %v", err)
+			}
+			for _, c := range tc.canaries {
+				if strings.Contains(maskOut.String(), c) {
+					t.Fatalf("mask mode leaked canary %q:\n%s", c, maskOut.String())
+				}
+			}
+		})
+	}
+
+	// 2. MT940 unrecognized tags (:72:, :50K:, invalid :28:) and extra lines under single-line tags
+	// must fail closed in UnknownMode="fail" and mask cleanly in UnknownMode="mask".
+	mtFailCases := []struct {
+		name     string
+		input    string
+		canaries []string
+	}{
+		{
+			name:     "unknown_tag_72_and_50K",
+			input:    ":20:R1\n:25:DE89370400440532013000\n:28C:001/001\n:72:/INS/SECRET_BANK_INFO\n:50K:/123456789\nJANE_DOE_ORDERING\n:60F:C261208EUR100,00\n:62F:C261208EUR100,00\n",
+			canaries: []string{"SECRET_BANK_INFO", "123456789", "JANE_DOE_ORDERING"},
+		},
+		{
+			name:     "extra_line_under_60F_and_28C",
+			input:    ":20:R1\n:25:DE89370400440532013000\n:28C:001/001\nSMUGGLED_28C_LINE\n:60F:C261208EUR100,00\nSMUGGLED_60F_LINE\n:62F:C261208EUR100,00\n",
+			canaries: []string{"SMUGGLED_28C_LINE", "SMUGGLED_60F_LINE"},
+		},
+		{
+			name:     "legacy_28_with_pii",
+			input:    ":20:R1\n:25:DE89370400440532013000\n:28:SECRET_28_TAG\n:60F:C261208EUR100,00\n:62F:C261208EUR100,00\n",
+			canaries: []string{"SECRET_28_TAG"},
+		},
+	}
+
+	for _, tc := range mtFailCases {
+		t.Run("mt940_"+tc.name, func(t *testing.T) {
+			var failOut bytes.Buffer
+			err := redact.RedactMT940(strings.NewReader(tc.input), &failOut, redact.Options{Seed: "s", UnknownMode: "fail"})
+			if !errors.Is(err, redact.ErrUnknownRecord) || failOut.Len() != 0 {
+				t.Fatalf("fail mode: expected ErrUnknownRecord with 0 bytes written, got err=%v out=%q", err, failOut.String())
+			}
+			var maskOut bytes.Buffer
+			if err := redact.RedactMT940(strings.NewReader(tc.input), &maskOut, redact.Options{Seed: "s", UnknownMode: "mask"}); err != nil {
+				t.Fatalf("mask mode unexpected err: %v", err)
+			}
+			for _, c := range tc.canaries {
+				if strings.Contains(maskOut.String(), c) {
+					t.Fatalf("mask mode leaked canary %q:\n%s", c, maskOut.String())
+				}
+			}
+		})
+	}
+
+	// 3. Valid MT942 tags (:13D:, :34F:, :90D:, :90C:), :61: non-SWIFT txType scrubbing,
+	// {2:I942}/{2:O942}, Block 3 {433:}/{434:}, and Block 5 {5:{PDE:...}{MRF:...}} scrubbing.
+	mt942 := strings.Join([]string{
+		"{1:F01BANKDEFFXXXX0001000001}{2:I942CORPDEFFXXXXN}{3:{108:MURSECRET}{433:SANCTION_433}{434:PAYMENT_434}}{4:",
+		":20:INT942REF",
+		":25:DE89370400440532013000",
+		":28C:00001/001",
+		":34F:EUR0,00",
+		":13D:2612081200+0000",
+		":61:2612081208C100,00JANE_DOE_REF",
+		":86:SECRET NARRATIVE",
+		":90D:0EUR0,00",
+		":90C:1EUR100,00",
+		"-}{5:{PDE:1200261208BANKDEFFXXXX0001000001}{MRF:2612081200261208BANKDEFFXXXX0001000001}}",
+	}, "\n") + "\n"
+	var out942 bytes.Buffer
+	if err := redact.RedactMT940(strings.NewReader(mt942), &out942, redact.Options{Seed: "s", RedactRouting: true}); err != nil {
+		t.Fatalf("RedactMT940 valid MT942 failed: %v", err)
+	}
+	s942 := out942.String()
+	for _, c := range []string{"BANKDEFF", "CORPDEFF", "MURSECRET", "SANCTION_433", "PAYMENT_434", "JANE_DOE", "SECRET NARRATIVE", "DE89370400440532013000"} {
+		if strings.Contains(s942, c) {
+			t.Fatalf("MT942 redaction leaked %q:\n%s", c, s942)
+		}
+	}
+	for _, want := range []string{":34F:EUR0,00", ":13D:2612081200+0000", ":90D:0EUR0,00", ":90C:1EUR100,00", "{433:A433_", "{434:A434_", "{PDE:B5_", "{MRF:B5_"} {
+		if !strings.Contains(s942, want) {
+			t.Fatalf("MT942 redaction missing %q:\n%s", want, s942)
+		}
 	}
 }
 

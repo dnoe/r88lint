@@ -47,12 +47,15 @@ jobs:
         run: |
           go test -fuzz=FuzzParseImpliedMinorUnits -fuzztime=3s ./pkg/baicodes
           go test -fuzz=FuzzParseDecimalMinorUnits -fuzztime=3s ./pkg/baicodes
+          go test -fuzz=FuzzValidateIBAN -fuzztime=3s ./pkg/iban
           go test -fuzz=FuzzTokenizeBAI2 -fuzztime=3s ./pkg/lexer
           go test -fuzz=FuzzTokenizeMT940 -fuzztime=3s ./pkg/lexer
           go test -fuzz=FuzzAuditBAI2NoPanic -fuzztime=3s ./pkg/audit
           go test -fuzz=FuzzAuditMT940NoPanic -fuzztime=3s ./pkg/audit
+          go test -fuzz=FuzzAuditPAIN001 -fuzztime=3s ./pkg/audit
           go test -fuzz=FuzzAuditAndRedactBAI2 -fuzztime=3s ./pkg/redact
           go test -fuzz=FuzzAuditAndRedactMT940 -fuzztime=3s ./pkg/redact
+          go test -fuzz=FuzzRedactPAIN001 -fuzztime=3s ./pkg/redact
 
       - name: Benchmark smoke run
         run: go test -run='^$' -bench=. -benchtime=50ms -benchmem ./...

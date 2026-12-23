@@ -14,7 +14,6 @@ import (
 
 	"github.com/dnoe/r88lint/pkg/baicodes"
 	"github.com/dnoe/r88lint/pkg/iban"
-	"github.com/dnoe/r88lint/pkg/lexer"
 )
 
 // ErrXMLSecurity is returned when an XML stream contains DTD/ENTITY directives or exceeds depth/token limits.
@@ -722,7 +721,7 @@ func (l *painLimitReader) Read(p []byte) (int, error) {
 		var b [1]byte
 		n, err := l.r.Read(b[:])
 		if n > 0 {
-			e := fmt.Errorf("pain.001 stream exceeds %d bytes", lexer.MaxStreamBytes)
+			e := fmt.Errorf("pain.001 stream exceeds %d bytes", EffectiveMaxStreamBytes())
 			*l.limitErr = e
 			return 0, e
 		}
@@ -840,7 +839,7 @@ func (l *painLatin1Reader) Read(p []byte) (int, error) {
 
 func newPAINXMLReader(r io.Reader) (io.Reader, bool, *error) {
 	var limitErr error
-	lr := &painLimitReader{r: r, remaining: lexer.MaxStreamBytes, limitErr: &limitErr}
+	lr := &painLimitReader{r: r, remaining: EffectiveMaxStreamBytes(), limitErr: &limitErr}
 	br := bufio.NewReaderSize(lr, 4096)
 	bom, _ := br.Peek(3)
 	if len(bom) >= 2 && bom[0] == 0xFF && bom[1] == 0xFE {

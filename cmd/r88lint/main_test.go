@@ -7,6 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/dnoe/r88lint/pkg/audit"
+	"github.com/dnoe/r88lint/pkg/redact"
 )
 
 func TestCLISubcommands(t *testing.T) {
@@ -209,11 +212,11 @@ func TestCLISubcommands(t *testing.T) {
 	// Trailing flags, extra positional args, check/preview -h pain.001 help, isocode subcommand, and auditAuto fail-closed on camt.053/pain.002/NACHA.
 	out.Reset()
 	errBuf.Reset()
-	if code := run([]string{"check", "-h"}, strings.NewReader(""), &out, &errBuf); code != 2 || !strings.Contains(errBuf.String(), "pain.001") {
+	if code := run([]string{"check", "-h"}, strings.NewReader(""), &out, &errBuf); code != 0 || !strings.Contains(errBuf.String(), "pain.001") {
 		t.Fatalf("expected check -h to mention pain.001, code=%d err=%s", code, errBuf.String())
 	}
 	errBuf.Reset()
-	if code := run([]string{"preview", "-h"}, strings.NewReader(""), &out, &errBuf); code != 2 || !strings.Contains(errBuf.String(), "pain.001") {
+	if code := run([]string{"preview", "-h"}, strings.NewReader(""), &out, &errBuf); code != 0 || !strings.Contains(errBuf.String(), "pain.001") {
 		t.Fatalf("expected preview -h to mention pain.001, code=%d err=%s", code, errBuf.String())
 	}
 
@@ -319,5 +322,78 @@ func TestCLISubcommands(t *testing.T) {
 	t.Cleanup(func() { maxInputBytes = origMax })
 	if code := run([]string{"check", "-"}, strings.NewReader(strings.Repeat("A", 64)), &out, &errBuf); code != 2 || !strings.Contains(errBuf.String(), "exceeds maximum size") {
 		t.Fatalf("expected max size error exit=2, got code=%d err=%s", code, errBuf.String())
+	}
+}
+
+func TestCLIHelpJSONErrorsVersionAndMaxStreamBytes(t *testing.T) {
+	// Subcommand --help exits 0 across all subcommands.
+	for _, sub := range []string{"check", "explain", "isocode", "redact", "preview"} {
+		var out, errBuf bytes.Buffer
+		if code := run([]string{sub, "--help"}, strings.NewReader(""), &out, &errBuf); code != 0 {
+			t.Fatalf("%s --help returned %d, want 0 (stderr=%s)", sub, code, errBuf.String())
+		}
+	}
+
+	// check --json and preview --json emit structured JSON error reports on readInput / auditAuto / extra-arg failures.
+	for _, sub := range []string{"check", "preview"} {
+		for _, tc := range []struct {
+			args []string
+			in   string
+		}{
+			{[]string{sub, "--json", "/nonexistent-r88-file.bai"}, ""},
+			{[]string{sub, "--json", "-"}, "not a valid statement"},
+			{[]string{sub, "--json", "a.bai", "b.bai"}, ""},
+		} {
+			var out, errBuf bytes.Buffer
+			code := run(tc.args, strings.NewReader(tc.in), &out, &errBuf)
+			if code != 2 {
+				t.Fatalf("%v returned %d, want 2", tc.args, code)
+			}
+			var rep map[string]any
+			if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
+				t.Fatalf("%v did not emit valid JSON error on stdout: err=%v out=%q", tc.args, err, out.String())
+			}
+			if rep["valid"] != false {
+				t.Fatalf("%v JSON valid=%v, want false", tc.args, rep["valid"])
+			}
+		}
+	}
+
+	// version strips leading 'v' when injected via -ldflags.
+	origVer := version
+	version = "v9.8.7"
+	t.Cleanup(func() { version = origVer })
+	var out, errBuf bytes.Buffer
+	if code := run([]string{"version"}, strings.NewReader(""), &out, &errBuf); code != 0 || strings.TrimSpace(out.String()) != "r88lint 9.8.7" {
+		t.Fatalf("version normalization failed: code=%d out=%q", code, out.String())
+	}
+
+	// audit.MaxStreamBytes dynamically bounds AuditBAI2, AuditMT940, AuditPAIN001, RedactBAI2, RedactMT940.
+	origAuditMax := audit.MaxStreamBytes
+	audit.MaxStreamBytes = 16
+	t.Cleanup(func() { audit.MaxStreamBytes = origAuditMax })
+	big := strings.Repeat("01,SND,RCV,261208,0800,1,,,2/\n", 4)
+	if _, err := audit.AuditBAI2(strings.NewReader(big)); err == nil {
+		t.Fatalf("expected audit.MaxStreamBytes error on AuditBAI2")
+	}
+	if _, err := audit.AuditMT940(strings.NewReader(big)); err == nil {
+		t.Fatalf("expected audit.MaxStreamBytes error on AuditMT940")
+	}
+	if _, err := audit.AuditPAIN001(strings.NewReader(big)); err == nil {
+		t.Fatalf("expected audit.MaxStreamBytes error on AuditPAIN001")
+	}
+	if err := redact.RedactBAI2(strings.NewReader(big), &bytes.Buffer{}, redact.Options{}); err == nil {
+		t.Fatalf("expected audit.MaxStreamBytes error on RedactBAI2")
+	}
+	if err := redact.RedactMT940(strings.NewReader(big), &bytes.Buffer{}, redact.Options{}); err == nil {
+		t.Fatalf("expected audit.MaxStreamBytes error on RedactMT940")
+	}
+	audit.MaxStreamBytes = origAuditMax
+
+	// RedactAuto recognizes :60F: at byte 0.
+	var redOut bytes.Buffer
+	fmtType, err := redact.RedactAuto(strings.NewReader(":60F:C261208EUR10,00\n:62F:C261208EUR10,00\n"), &redOut, redact.Options{Seed: "s"})
+	if err != nil || fmtType != redact.FormatMT940 {
+		t.Fatalf("RedactAuto :60F: at byte 0 failed: fmt=%q err=%v", fmtType, err)
 	}
 }

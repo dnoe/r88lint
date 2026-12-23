@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -35,7 +36,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		printUsage(stdout)
 		return 0
 	case "-v", "--version", "version":
-		fmt.Fprintf(stdout, "r88lint %s\n", version)
+		fmt.Fprintf(stdout, "r88lint %s\n", strings.TrimPrefix(version, "v"))
 		return 0
 	case "check":
 		return runCheck(args[1:], stdin, stdout, stderr)
@@ -122,21 +123,6 @@ func parseInterspersedFlags(fs *flag.FlagSet, args []string) ([]string, error) {
 	return posArgs, nil
 }
 
-func sniffFallbackFormat(raw []byte) string {
-	trimmed := bytes.TrimSpace(bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF}))
-	for _, p := range []string{"02,", "03,", "16,", "49,", "88,", "98,", "99,"} {
-		if bytes.HasPrefix(trimmed, []byte(p)) {
-			return "bai2"
-		}
-	}
-	for _, p := range []string{":21:", ":25:", ":25P:", ":28:", ":28C:", ":60F:", ":60M:", ":61:", ":62F:", ":62M:"} {
-		if bytes.HasPrefix(trimmed, []byte(p)) {
-			return "mt940"
-		}
-	}
-	return ""
-}
-
 func auditAuto(raw []byte, format string) (*audit.Report, error) {
 	f := strings.ToLower(strings.TrimSpace(format))
 	if f == "" || f == "auto" {
@@ -148,10 +134,7 @@ func auditAuto(raw []byte, format string) (*audit.Report, error) {
 		case redact.FormatPAIN001:
 			f = "pain.001"
 		default:
-			f = sniffFallbackFormat(raw)
-			if f == "" {
-				return nil, fmt.Errorf("unsupported or unrecognized statement format (r88lint supports bai2, mt940, and pain.001; use record88.dev /v1/lint for camt.052/053/054, pain.002, and NACHA)")
-			}
+			return nil, fmt.Errorf("unsupported or unrecognized statement format (r88lint supports bai2, mt940, and pain.001; use record88.dev /v1/lint for camt.052/053/054, pain.002, and NACHA)")
 		}
 	}
 	switch f {
@@ -166,6 +149,24 @@ func auditAuto(raw []byte, format string) (*audit.Report, error) {
 	}
 }
 
+func emitJSONErrorReport(w io.Writer, format, code, msg string) {
+	rep := &audit.Report{
+		Format:     format,
+		Valid:      false,
+		Reconciled: false,
+		Errors: []audit.Issue{
+			{
+				Severity: audit.SeverityError,
+				Code:     code,
+				Message:  msg,
+			},
+		},
+	}
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(rep)
+}
+
 func runCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("check", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -173,10 +174,18 @@ func runCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	format := fs.String("format", "auto", "statement format: auto, bai2, mt940, pain.001")
 	pos, err := parseInterspersedFlags(fs, args)
 	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 2
 	}
 	if len(pos) > 1 {
-		fmt.Fprintf(stderr, "unexpected extra argument %q (pass a single file path or '-')\n", pos[1])
+		msg := fmt.Sprintf("unexpected extra argument %q (pass a single file path or '-')", pos[1])
+		if *asJSON {
+			emitJSONErrorReport(stdout, *format, "INVALID_ARGS", msg)
+		} else {
+			fmt.Fprintln(stderr, msg)
+		}
 		return 2
 	}
 	path := "-"
@@ -185,12 +194,20 @@ func runCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	raw, err := readInput(path, stdin)
 	if err != nil {
-		fmt.Fprintf(stderr, "error reading input: %v\n", err)
+		if *asJSON {
+			emitJSONErrorReport(stdout, *format, "INPUT_ERROR", err.Error())
+		} else {
+			fmt.Fprintf(stderr, "error reading input: %v\n", err)
+		}
 		return 2
 	}
 	rep, err := auditAuto(raw, *format)
 	if err != nil {
-		fmt.Fprintf(stderr, "audit error: %v\n", err)
+		if *asJSON {
+			emitJSONErrorReport(stdout, *format, "AUDIT_ERROR", err.Error())
+		} else {
+			fmt.Fprintf(stderr, "audit error: %v\n", err)
+		}
 		return 2
 	}
 	if *asJSON {
@@ -232,6 +249,9 @@ func runExplain(args []string, stdout, stderr io.Writer) int {
 	listAll := fs.Bool("list", false, "list all standard BAI2 codes")
 	pos, err := parseInterspersedFlags(fs, args)
 	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 2
 	}
 	if *listAll {
@@ -288,6 +308,9 @@ func runRedact(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	outPath := fs.String("o", "", "output file path (defaults to stdout)")
 	pos, err := parseInterspersedFlags(fs, args)
 	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 2
 	}
 	if len(pos) > 1 {
@@ -360,10 +383,18 @@ func runPreview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	format := fs.String("format", "auto", "statement format: auto, bai2, mt940, pain.001")
 	pos, err := parseInterspersedFlags(fs, args)
 	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 2
 	}
 	if len(pos) > 1 {
-		fmt.Fprintf(stderr, "unexpected extra argument %q (pass a single file path or '-')\n", pos[1])
+		msg := fmt.Sprintf("unexpected extra argument %q (pass a single file path or '-')", pos[1])
+		if *asJSON {
+			emitJSONErrorReport(stdout, *format, "INVALID_ARGS", msg)
+		} else {
+			fmt.Fprintln(stderr, msg)
+		}
 		return 2
 	}
 	path := "-"
@@ -372,12 +403,20 @@ func runPreview(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	raw, err := readInput(path, stdin)
 	if err != nil {
-		fmt.Fprintf(stderr, "error reading input: %v\n", err)
+		if *asJSON {
+			emitJSONErrorReport(stdout, *format, "INPUT_ERROR", err.Error())
+		} else {
+			fmt.Fprintf(stderr, "error reading input: %v\n", err)
+		}
 		return 2
 	}
 	rep, err := auditAuto(raw, *format)
 	if err != nil {
-		fmt.Fprintf(stderr, "preview error: %v\n", err)
+		if *asJSON {
+			emitJSONErrorReport(stdout, *format, "PREVIEW_ERROR", err.Error())
+		} else {
+			fmt.Fprintf(stderr, "preview error: %v\n", err)
+		}
 		return 2
 	}
 
@@ -425,6 +464,9 @@ func runISOCode(args []string, stdout, stderr io.Writer) int {
 	category := fs.String("category", "", "filter by category")
 	pos, err := parseInterspersedFlags(fs, args)
 	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 2
 	}
 	if *listAll && len(pos) > 0 {

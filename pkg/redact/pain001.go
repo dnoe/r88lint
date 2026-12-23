@@ -21,7 +21,8 @@ func RedactPAIN001(r io.Reader, w io.Writer, opts Options) error {
 	if _, err := normalizeUnknownMode(opts.UnknownMode); err != nil {
 		return err
 	}
-	raw, err := io.ReadAll(io.LimitReader(r, audit.MaxStreamBytes+1))
+	lim := audit.EffectiveMaxStreamBytes()
+	raw, err := io.ReadAll(io.LimitReader(r, lim+1))
 	if err != nil {
 		return fmt.Errorf("read pain.001: %w", err)
 	}
@@ -34,8 +35,8 @@ func RedactPAIN001Bytes(raw []byte, w io.Writer, opts Options) error {
 	if err != nil {
 		return err
 	}
-	if int64(len(raw)) > audit.MaxStreamBytes {
-		return fmt.Errorf("pain.001 stream exceeds maximum size of %d bytes", audit.MaxStreamBytes)
+	if lim := audit.EffectiveMaxStreamBytes(); int64(len(raw)) > lim {
+		return fmt.Errorf("pain.001 stream exceeds maximum size of %d bytes", lim)
 	}
 
 	seed := opts.Seed

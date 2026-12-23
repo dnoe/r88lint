@@ -18,12 +18,15 @@ coverage:
 fuzz:
 	go test -fuzz=FuzzParseImpliedMinorUnits -fuzztime=3s ./pkg/baicodes
 	go test -fuzz=FuzzParseDecimalMinorUnits -fuzztime=3s ./pkg/baicodes
+	go test -fuzz=FuzzValidateIBAN -fuzztime=3s ./pkg/iban
 	go test -fuzz=FuzzTokenizeBAI2 -fuzztime=3s ./pkg/lexer
 	go test -fuzz=FuzzTokenizeMT940 -fuzztime=3s ./pkg/lexer
 	go test -fuzz=FuzzAuditBAI2NoPanic -fuzztime=3s ./pkg/audit
 	go test -fuzz=FuzzAuditMT940NoPanic -fuzztime=3s ./pkg/audit
+	go test -fuzz=FuzzAuditPAIN001 -fuzztime=3s ./pkg/audit
 	go test -fuzz=FuzzAuditAndRedactBAI2 -fuzztime=3s ./pkg/redact
 	go test -fuzz=FuzzAuditAndRedactMT940 -fuzztime=3s ./pkg/redact
+	go test -fuzz=FuzzRedactPAIN001 -fuzztime=3s ./pkg/redact
 
 bench:
 	go test -run='^$$' -bench=. -benchtime=100ms -benchmem ./...
@@ -43,7 +46,7 @@ build-all:
 		if [ "$$os" = "windows" ]; then ext=".exe"; fi; \
 		stage="$(DIST_DIR)/stage_$${os}_$${arch}"; \
 		mkdir -p "$$stage"; \
-		CGO_ENABLED=0 GOOS="$$os" GOARCH="$$arch" go build -trimpath -ldflags="-s -w -X main.version=$(VERSION)" -o "$$stage/r88lint$$ext" ./cmd/r88lint; \
+		CGO_ENABLED=0 GOOS="$$os" GOARCH="$$arch" go build -trimpath -ldflags="-s -w -X main.version=$${VERSION#v}" -o "$$stage/r88lint$$ext" ./cmd/r88lint; \
 		cp LICENSE README.md "$$stage/"; \
 		if [ "$$os" = "windows" ]; then \
 			(cd "$$stage" && zip -q "../r88lint_$(VERSION)_$${os}_$${arch}.zip" "r88lint$$ext" LICENSE README.md); \

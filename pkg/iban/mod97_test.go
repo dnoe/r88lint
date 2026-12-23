@@ -209,3 +209,19 @@ func TestForbiddenMod97CheckDigits000199(t *testing.T) {
 		}
 	}
 }
+
+func FuzzValidateIBAN(f *testing.F) {
+	f.Add("DE89370400440532013000")
+	f.Add("GB29 NWBK 6016 1331 9268 19")
+	f.Add("FR7630006000011234567890189")
+	f.Add("DE00370400440532013000")
+	f.Add("")
+	f.Fuzz(func(t *testing.T, s string) {
+		if len(s) > 256 {
+			return
+		}
+		_ = iban.ValidateIBAN(s)
+		_ = iban.ValidateBIC(s)
+		_ = iban.ValidateLEI(s)
+	})
+}

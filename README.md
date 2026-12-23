@@ -73,7 +73,7 @@ r88lint preview --json --format auto statement.bai
 
 ## GitHub Action (Offline CI/CD)
 
-Audit BAI2, SWIFT MT940, and ISO 20022 `pain.001` fixtures directly in pull requests — **100% offline** in the GitHub runner using a SHA-256 verified static binary (no API keys, no network egress, zero financial statement data leaves your runner).
+Audit BAI2, SWIFT MT940, and ISO 20022 `pain.001` fixtures directly in pull requests — **zero statement data leaves your runner** (no API keys; by default `version: latest` downloads the SHA-256 verified release binary from GitHub Releases, or set `version: source` to build from the action checkout with zero binary download).
 
 ```yaml
 name: Audit Bank Statements

@@ -1,7 +1,7 @@
 {
   "$schema": "https://context7.com/schema/context7.json",
   "projectTitle": "r88lint (Record88 CLI)",
-  "description": "Zero-dependency treasury rail CLI for BAI2 Record 88, MT940 SEPA Field 86, ISO 20022 camt.053, NACHA ACH, and pain.001 auditing for Record88.",
+  "description": "Zero-dependency offline CLI and Go library for BAI2 Record 88, SWIFT MT940, and ISO 20022 pain.001 structural linting, int64 checksum auditing, and PII redaction.",
   "folders": [],
   "excludeFolders": [
     "testdata",

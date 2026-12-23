@@ -193,7 +193,7 @@ func TokenizeMT940Bytes(rawBytes []byte) (*MT940Stream, error) {
 			// Some feeds put {4::20:... on a single line; extract :tag: if present after "{4:".
 			if idx := strings.Index(work, "{4:"); idx >= 0 {
 				rest := strings.TrimSpace(work[idx+3:])
-				if tag, val, ok := parseMT940TagStart(rest); ok {
+				if tag, val, ok := parseMT940TagStart(rest, false); ok {
 					curStmt = &MT940Statement{
 						Index:    len(stream.Statements) + 1,
 						Header:   strings.Join(pendingHeader, "\n"),
@@ -213,7 +213,7 @@ func TokenizeMT940Bytes(rawBytes []byte) (*MT940Stream, error) {
 			continue
 		}
 
-		if tag, val, ok := parseMT940TagStart(raw); ok {
+		if tag, val, ok := parseMT940TagStart(raw, curTag != nil && curTag.Tag == "86"); ok {
 			flushTag()
 			// A new :20: starts a new statement if the current statement already has tags.
 			if curStmt == nil || (tag == "20" && len(curStmt.Tags) > 0) {
@@ -302,8 +302,11 @@ var validMT940Tags = map[string]struct{}{
 	"86": {}, "90D": {}, "90C": {},
 }
 
-// parseMT940TagStart parses a column-1 line starting with a valid SWIFT Category-9 MT940/MT950/MT942 tag.
-func parseMT940TagStart(line string) (tag string, val string, ok bool) {
+// parseMT940TagStart parses a column-1 line starting with a syntactically valid SWIFT FIN field tag
+// (:2!n: or :2!n1!a:). Inside :86: free-text narratives, only recognized MT940 tags terminate :86:
+// so wrapped timestamps (e.g. ":15:30 PM") remain part of the :86: narrative; everywhere else,
+// unknown :XX:/:XXA: tags are tokenized so audit and redact can reject or mask them cleanly.
+func parseMT940TagStart(line string, inTag86 bool) (tag string, val string, ok bool) {
 	if len(line) < 4 || line[0] != ':' {
 		return "", "", false
 	}
@@ -312,15 +315,19 @@ func parseMT940TagStart(line string) (tag string, val string, ok bool) {
 	}
 	if line[3] == ':' {
 		t := line[1:3]
-		if _, exists := validMT940Tags[t]; !exists {
-			return "", "", false
+		if inTag86 {
+			if _, exists := validMT940Tags[t]; !exists {
+				return "", "", false
+			}
 		}
 		return t, line[4:], true
 	}
 	if len(line) >= 5 && line[3] >= 'A' && line[3] <= 'Z' && line[4] == ':' {
 		t := line[1:4]
-		if _, exists := validMT940Tags[t]; !exists {
-			return "", "", false
+		if inTag86 {
+			if _, exists := validMT940Tags[t]; !exists {
+				return "", "", false
+			}
 		}
 		return t, line[5:], true
 	}

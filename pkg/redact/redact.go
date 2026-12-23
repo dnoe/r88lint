@@ -72,12 +72,22 @@ func SniffFormat(raw []byte) Format {
 	if bytes.HasPrefix(trimmed, []byte("01,")) {
 		return FormatBAI2
 	}
+	for _, p := range []string{"02,", "03,", "16,", "49,", "88,", "98,", "99,"} {
+		if bytes.HasPrefix(trimmed, []byte(p)) {
+			return FormatBAI2
+		}
+	}
 	if bytes.HasPrefix(trimmed, []byte("{1:")) ||
 		bytes.HasPrefix(trimmed, []byte("{2:")) ||
 		bytes.HasPrefix(trimmed, []byte("{3:")) ||
 		bytes.HasPrefix(trimmed, []byte("{4:")) ||
 		bytes.HasPrefix(trimmed, []byte(":20:")) {
 		return FormatMT940
+	}
+	for _, p := range []string{":21:", ":25:", ":25P:", ":28:", ":28C:", ":60F:", ":60M:", ":61:", ":62F:", ":62M:"} {
+		if bytes.HasPrefix(trimmed, []byte(p)) {
+			return FormatMT940
+		}
 	}
 	// Secondary scan inside the first 2048 bytes for ISO 20022 pain.001, SWIFT MT940, or BAI2 headers.
 	head := trimmed
@@ -156,12 +166,13 @@ func hasXMLNamespace(upper, substr string) bool {
 // RedactAuto detects BAI2 or MT940 and writes the redacted statement to w.
 // Unrecognized inputs fail closed with ErrUnsupportedFormat without writing to w.
 func RedactAuto(r io.Reader, w io.Writer, opts Options) (Format, error) {
-	raw, err := io.ReadAll(io.LimitReader(r, audit.MaxStreamBytes+1))
+	lim := audit.EffectiveMaxStreamBytes()
+	raw, err := io.ReadAll(io.LimitReader(r, lim+1))
 	if err != nil {
 		return "", fmt.Errorf("read input: %w", err)
 	}
-	if int64(len(raw)) > audit.MaxStreamBytes {
-		return "", fmt.Errorf("input stream exceeds maximum size of %d bytes", audit.MaxStreamBytes)
+	if int64(len(raw)) > lim {
+		return "", fmt.Errorf("input stream exceeds maximum size of %d bytes", lim)
 	}
 	if _, err := normalizeUnknownMode(opts.UnknownMode); err != nil {
 		return "", err
@@ -187,7 +198,15 @@ func RedactBAI2(r io.Reader, w io.Writer, opts Options) error {
 	if err != nil {
 		return err
 	}
-	stream, err := lexer.TokenizeBAI2(r)
+	lim := audit.EffectiveMaxStreamBytes()
+	raw, err := io.ReadAll(io.LimitReader(r, lim+1))
+	if err != nil {
+		return fmt.Errorf("read bai2 stream: %w", err)
+	}
+	if int64(len(raw)) > lim {
+		return fmt.Errorf("bai2 stream exceeds maximum size of %d bytes", lim)
+	}
+	stream, err := lexer.TokenizeBAI2Bytes(raw)
 	if err != nil {
 		return err
 	}
@@ -199,6 +218,9 @@ func RedactBAI2Bytes(raw []byte, w io.Writer, opts Options) error {
 	unknownMode, err := normalizeUnknownMode(opts.UnknownMode)
 	if err != nil {
 		return err
+	}
+	if lim := audit.EffectiveMaxStreamBytes(); int64(len(raw)) > lim {
+		return fmt.Errorf("bai2 stream exceeds maximum size of %d bytes", lim)
 	}
 	stream, err := lexer.TokenizeBAI2Bytes(raw)
 	if err != nil {
@@ -283,7 +305,55 @@ func redactBAI2LogicalRecord(rec lexer.BAI2Record, seed, unknownMode string) ([]
 
 	switch rec.Code {
 	case "49", "98", "99":
+		expectedFields := 3
+		if rec.Code != "49" {
+			expectedFields = 4
+		}
 		out := make([]string, nLines)
+		hasBadTrailer := len(lineParts[0]) > expectedFields
+		for i := 1; i < len(lineParts[0]) && i < expectedFields; i++ {
+			t := strings.TrimSpace(lineParts[0][i])
+			if t == "" {
+				continue
+			}
+			if i == 1 {
+				if !isSignedDigits(t) {
+					hasBadTrailer = true
+				}
+			} else if !isDigits(t) {
+				hasBadTrailer = true
+			}
+		}
+		for ci := range rec.Continuations {
+			if strings.TrimSpace(linePayloads[ci+1]) != "" {
+				hasBadTrailer = true
+			}
+		}
+		if hasBadTrailer {
+			if unknownMode != "mask" {
+				return nil, fmt.Errorf("%w: bai2 trailer record %s has unexpected fields on line %d", ErrUnknownRecord, rec.Code, rec.LineNum)
+			}
+			for i := 1; i < len(lineParts[0]); i++ {
+				t := strings.TrimSpace(lineParts[0][i])
+				if t == "" {
+					continue
+				}
+				valid := i < expectedFields && ((i == 1 && isSignedDigits(t)) || (i > 1 && isDigits(t)))
+				if !valid {
+					lineParts[0][i] = token("TRL", t, seed, 8)
+				}
+			}
+			out[0] = strings.Join(lineParts[0], ",") + lineSlashes[0]
+			for ci, cont := range rec.Continuations {
+				payload := linePayloads[ci+1]
+				if strings.TrimSpace(payload) == "" {
+					out[ci+1] = cont.Raw
+				} else {
+					out[ci+1] = "88," + token("TRL", payload, seed, 12) + lineSlashes[ci+1]
+				}
+			}
+			return out, nil
+		}
 		out[0] = rec.Raw
 		for i, cont := range rec.Continuations {
 			out[i+1] = cont.Raw
@@ -301,7 +371,31 @@ func redactBAI2LogicalRecord(rec lexer.BAI2Record, seed, unknownMode string) ([]
 			prevLast = lineParts[0][len(lineParts[0])-1]
 		}
 		logicalIdx := len(lineParts[0])
+		origLine0 := make([]string, len(lineParts[0]))
+		copy(origLine0, lineParts[0])
 		redactPairAndFit(lineParts[0], 1, p1, 2, p2, seed, lineSlashes[0], lineOrigLens[0])
+		// Scrub non-numeric/non-currency header metadata on line 0 (e.g. alphanumeric 01 file_id).
+		line0Masked := make([]int, 0)
+		for pi := 3; pi < len(lineParts[0]); pi++ {
+			trimmed := strings.TrimSpace(lineParts[0][pi])
+			if trimmed == "" || isDigits(trimmed) {
+				continue
+			}
+			if rec.Code == "02" && pi == 6 && isThreeUpperLetters(trimmed) {
+				continue
+			}
+			lineParts[0][pi] = token("HDR", trimmed, seed, 8)
+			line0Masked = append(line0Masked, pi)
+		}
+		if lineOrigLens[0] <= 80 && joinedLen(lineParts[0], lineSlashes[0]) > 80 {
+			for _, pi := range line0Masked {
+				origTrimmed := strings.TrimSpace(origLine0[pi])
+				lineParts[0][pi] = fitToken("HDR", origTrimmed, seed, len(origTrimmed))
+				if joinedLen(lineParts[0], lineSlashes[0]) <= 80 {
+					break
+				}
+			}
+		}
 
 		out := make([]string, nLines)
 		out[0] = strings.Join(lineParts[0], ",") + lineSlashes[0]
@@ -309,9 +403,9 @@ func redactBAI2LogicalRecord(rec lexer.BAI2Record, seed, unknownMode string) ([]
 		for ci, cont := range rec.Continuations {
 			lineIdx := ci + 1
 			if strings.TrimSpace(linePayloads[lineIdx]) == "" {
+				// Preserve prevBody/prevLast across empty 88/ lines so a pending trailing-comma
+				// deferral of Receiver/Originator ID is not lost.
 				out[lineIdx] = cont.Raw
-				prevBody = strings.TrimRight(cont.Body, " \t")
-				prevLast = ""
 				continue
 			}
 			if strings.HasSuffix(prevBody, ",") && prevLast == "" && logicalIdx > 0 {
@@ -369,36 +463,142 @@ func redactBAI2LogicalRecord(rec lexer.BAI2Record, seed, unknownMode string) ([]
 		return out, nil
 
 	case "03":
-		out := make([]string, nLines)
-		hasPrimaryAcct := len(lineParts[0]) > 1 && lineParts[0][1] != ""
-		if hasPrimaryAcct {
-			origAcct := lineParts[0][1]
-			lineParts[0][1] = token("ACT", origAcct, seed, 10)
-			if lineOrigLens[0] <= 80 && joinedLen(lineParts[0], lineSlashes[0]) > 80 {
-				lineParts[0][1] = fitToken("ACT", origAcct, seed, len(origAcct))
-			}
+		// Merge logical fields across 03 and all its 88 continuations with per-field ownership
+		// so we can redact account number (even when deferred after whitespace `03, /`) and
+		// validate/mask every summary tuple field (including item_count and non-deferred 88 lines).
+		merged := make([]string, len(lineParts[0]))
+		copy(merged, lineParts[0])
+		owners := make([]bai2FieldLoc, len(lineParts[0]))
+		for i := range lineParts[0] {
+			owners[i] = bai2FieldLoc{lineIdx: 0, partIdx: i}
 		}
-		out[0] = strings.Join(lineParts[0], ",") + lineSlashes[0]
-
-		// Determine if logical field 1 (AccountNumber) was deferred onto the first non-empty 88 continuation
-		// (e.g. `03,/` or `03/` followed by `88,<account>,USD,.../`). Never alter 03 summary amounts/counts.
-		acctDeferred := len(lineParts[0]) <= 1 || (len(lineParts[0]) == 2 && lineParts[0][1] == "" && strings.HasSuffix(strings.TrimRight(rec.Body, " \t"), ","))
+		prevBody := strings.TrimRight(rec.Body, " \t")
 		for ci, cont := range rec.Continuations {
 			lineIdx := ci + 1
-			if acctDeferred && strings.TrimSpace(linePayloads[lineIdx]) != "" && len(lineParts[lineIdx]) > 0 {
-				acctDeferred = false
-				if origAcct := lineParts[lineIdx][0]; origAcct != "" {
-					lineParts[lineIdx][0] = token("ACT", origAcct, seed, 10)
-					lineStr := "88," + strings.Join(lineParts[lineIdx], ",") + lineSlashes[lineIdx]
-					if lineOrigLens[lineIdx] <= 80 && len(lineStr) > 80 {
-						lineParts[lineIdx][0] = fitToken("ACT", origAcct, seed, len(origAcct))
-						lineStr = "88," + strings.Join(lineParts[lineIdx], ",") + lineSlashes[lineIdx]
+			if strings.TrimSpace(linePayloads[lineIdx]) == "" {
+				continue
+			}
+			// Drop trailing empty slot when previous physical line ended with `,/` (or whitespace-only field 1 `03, /`).
+			if strings.HasSuffix(prevBody, ",") && len(merged) > 0 && strings.TrimSpace(merged[len(merged)-1]) == "" {
+				merged = merged[:len(merged)-1]
+				owners = owners[:len(owners)-1]
+			} else if len(merged) == 2 && strings.TrimSpace(merged[1]) == "" {
+				merged = merged[:1]
+				owners = owners[:1]
+			}
+			for pi, v := range lineParts[lineIdx] {
+				merged = append(merged, v)
+				owners = append(owners, bai2FieldLoc{lineIdx: lineIdx, partIdx: pi})
+			}
+			prevBody = strings.TrimRight(cont.Body, " \t")
+		}
+
+		origLineParts := make([][]string, nLines)
+		for i := 0; i < nLines; i++ {
+			origLineParts[i] = make([]string, len(lineParts[i]))
+			copy(origLineParts[i], lineParts[i])
+		}
+		maskedLocs := make(map[int][]bai2FieldLoc)
+		maskedPrefix := make(map[bai2FieldLoc]string)
+		markMask := func(loc bai2FieldLoc, pref string) {
+			orig := strings.TrimSpace(origLineParts[loc.lineIdx][loc.partIdx])
+			if orig == "" {
+				return
+			}
+			hexLen := 8
+			if pref == "ACT" {
+				hexLen = 10
+			}
+			lineParts[loc.lineIdx][loc.partIdx] = token(pref, orig, seed, hexLen)
+			maskedLocs[loc.lineIdx] = append(maskedLocs[loc.lineIdx], loc)
+			maskedPrefix[loc] = pref
+		}
+
+		// Field 1: Account Number (always masked).
+		if len(merged) > 1 && strings.TrimSpace(merged[1]) != "" {
+			markMask(owners[1], "ACT")
+		}
+		// Field 2: Optional 3-letter ISO currency code.
+		if len(merged) > 2 {
+			ccy := strings.TrimSpace(merged[2])
+			if ccy != "" && !isThreeUpperLetters(ccy) {
+				if unknownMode != "mask" {
+					return nil, fmt.Errorf("%w: bai2 record 03 invalid currency field on line %d", ErrUnknownRecord, rec.LineNum)
+				}
+				markMask(owners[2], "F03")
+			}
+		}
+		// Fields 3+: Summary tuples (type_code, amount, item_count, funds_type[, availability...]).
+		idx := 3
+		for idx < len(merged) {
+			tc := strings.TrimSpace(merged[idx])
+			if tc == "" && idx == len(merged)-1 {
+				break
+			}
+			if len(tc) != 3 || !isDigits(tc) {
+				if unknownMode != "mask" {
+					return nil, fmt.Errorf("%w: bai2 record 03 invalid summary type code on line %d", ErrUnknownRecord, rec.LineNum)
+				}
+				for k := idx; k < len(merged); k++ {
+					markMask(owners[k], "F03")
+				}
+				break
+			}
+			// Amount (idx+1)
+			if idx+1 < len(merged) {
+				amt := strings.TrimSpace(merged[idx+1])
+				if amt != "" && !isSignedDigits(amt) {
+					if unknownMode != "mask" {
+						return nil, fmt.Errorf("%w: bai2 record 03 invalid summary amount on line %d", ErrUnknownRecord, rec.LineNum)
 					}
-					out[lineIdx] = lineStr
-					continue
+					markMask(owners[idx+1], "F03")
 				}
 			}
-			out[lineIdx] = cont.Raw
+			// Item count (idx+2)
+			if idx+2 < len(merged) {
+				cnt := strings.TrimSpace(merged[idx+2])
+				if cnt != "" && !isDigits(cnt) {
+					if unknownMode != "mask" {
+						return nil, fmt.Errorf("%w: bai2 record 03 invalid summary item_count on line %d", ErrUnknownRecord, rec.LineNum)
+					}
+					markMask(owners[idx+2], "F03")
+				}
+			}
+			if idx+3 >= len(merged) {
+				break
+			}
+			_, nextIdx, fErr := lexer.ConsumeFundsFields(merged, idx+3)
+			if fErr != "" {
+				if unknownMode != "mask" {
+					return nil, fmt.Errorf("%w: bai2 record 03 invalid funds field on line %d", ErrUnknownRecord, rec.LineNum)
+				}
+				for k := idx + 3; k < len(merged); k++ {
+					markMask(owners[k], "F03")
+				}
+				break
+			}
+			idx = nextIdx
+		}
+
+		// Fit any masked fields back within column 80 when the original line was <= 80 chars.
+		out := make([]string, nLines)
+		for lIdx := 0; lIdx < nLines; lIdx++ {
+			if lIdx > 0 && strings.TrimSpace(linePayloads[lIdx]) == "" {
+				out[lIdx] = rec.Continuations[lIdx-1].Raw
+				continue
+			}
+			lineStr := renderBAI2Parts(lIdx, lineParts[lIdx], lineSlashes[lIdx])
+			if lineOrigLens[lIdx] <= 80 && len(lineStr) > 80 {
+				for _, loc := range maskedLocs[lIdx] {
+					orig := strings.TrimSpace(origLineParts[loc.lineIdx][loc.partIdx])
+					lineParts[loc.lineIdx][loc.partIdx] = fitToken(maskedPrefix[loc], orig, seed, len(orig))
+					lineStr = renderBAI2Parts(lIdx, lineParts[lIdx], lineSlashes[lIdx])
+					if len(lineStr) <= 80 {
+						break
+					}
+				}
+			}
+			out[lIdx] = lineStr
 		}
 		return out, nil
 
@@ -413,7 +613,7 @@ func redactBAI2LogicalRecord(rec lexer.BAI2Record, seed, unknownMode string) ([]
 
 		_, nextIdx, fErr := lexer.ConsumeFundsFields(merged, 3)
 		contIdx := 0
-		for contIdx < len(rec.Continuations) && (fErr != "" || len(merged) <= nextIdx+1) {
+		for contIdx < len(rec.Continuations) && (isTruncatedFundsErr(fErr) || (strings.HasSuffix(prevBody, ",") && (fErr != "" || len(merged) <= nextIdx+1))) {
 			if strings.HasSuffix(prevBody, ",") && len(merged) > 0 && merged[len(merged)-1] == "" {
 				merged = merged[:len(merged)-1]
 				owners = owners[:len(owners)-1]
@@ -431,10 +631,54 @@ func redactBAI2LogicalRecord(rec lexer.BAI2Record, seed, unknownMode string) ([]
 			_, nextIdx, fErr = lexer.ConsumeFundsFields(merged, 3)
 		}
 
-		// Record 16 structure after ConsumeFundsFields:
-		// merged[0..nextIdx-1] = structural + FundsType + availability slots (preserved verbatim)
-		// merged[nextIdx] = BankRef, merged[nextIdx+1] = CustRef, merged[nextIdx+2:] = DetailText.
-		if fErr == "" && len(merged) >= 4 {
+		// Fail closed or mask all non-structural fields if FundsType/availability parsing failed,
+		// or if type_code/amount itself is non-numeric.
+		badHeader := fErr != ""
+		if !badHeader && len(merged) > 1 && strings.TrimSpace(merged[1]) != "" && (len(strings.TrimSpace(merged[1])) != 3 || !isDigits(strings.TrimSpace(merged[1]))) {
+			badHeader = true
+		}
+		if !badHeader && len(merged) > 2 && strings.TrimSpace(merged[2]) != "" && !isSignedDigits(strings.TrimSpace(merged[2])) {
+			badHeader = true
+		}
+		if badHeader {
+			if unknownMode != "mask" {
+				return nil, fmt.Errorf("%w: bai2 record 16 invalid funds or header field on line %d", ErrUnknownRecord, rec.LineNum)
+			}
+			origParts := make([][]string, contIdx+1)
+			for lIdx := 0; lIdx <= contIdx; lIdx++ {
+				origParts[lIdx] = make([]string, len(lineParts[lIdx]))
+				copy(origParts[lIdx], lineParts[lIdx])
+			}
+			maskedLocs := make(map[int][]bai2FieldLoc)
+			for k := 1; k < len(merged); k++ {
+				loc := owners[k]
+				orig := strings.TrimSpace(merged[k])
+				if orig == "" {
+					continue
+				}
+				if k == 1 && len(orig) == 3 && isDigits(orig) {
+					continue
+				}
+				if k == 2 && isSignedDigits(orig) {
+					continue
+				}
+				lineParts[loc.lineIdx][loc.partIdx] = token("F16", orig, seed, 8)
+				maskedLocs[loc.lineIdx] = append(maskedLocs[loc.lineIdx], loc)
+			}
+			for lIdx := 0; lIdx <= contIdx; lIdx++ {
+				lineStr := renderBAI2Parts(lIdx, lineParts[lIdx], lineSlashes[lIdx])
+				if lineOrigLens[lIdx] <= 80 && len(lineStr) > 80 {
+					for _, loc := range maskedLocs[lIdx] {
+						orig := strings.TrimSpace(origParts[loc.lineIdx][loc.partIdx])
+						lineParts[loc.lineIdx][loc.partIdx] = fitToken("F16", orig, seed, len(orig))
+						lineStr = renderBAI2Parts(lIdx, lineParts[lIdx], lineSlashes[lIdx])
+						if len(lineStr) <= 80 {
+							break
+						}
+					}
+				}
+			}
+		} else if len(merged) >= 4 {
 			type refSlot struct {
 				loc    bai2FieldLoc
 				prefix string
@@ -603,6 +847,25 @@ func isThreeUpperLetters(s string) bool {
 		s[2] >= 'A' && s[2] <= 'Z'
 }
 
+func isSignedDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	if s[0] == '-' || s[0] == '+' {
+		s = s[1:]
+	} else if s[len(s)-1] == '-' || s[len(s)-1] == '+' {
+		s = s[:len(s)-1]
+	}
+	return isDigits(s)
+}
+
+func isTruncatedFundsErr(fErr string) bool {
+	return fErr == "funds type V expects value date and time" ||
+		fErr == "funds type S expects 3 availability amounts" ||
+		fErr == "funds type D expects distribution count" ||
+		fErr == "funds type D availability pairs truncated"
+}
+
 // RedactMT940 masks :20:, :21:, :25:, :25P:, :61: reference tails, and :86: narratives
 // while preserving :60F:/:61:/:62F: dates, polarities, currencies, and amounts.
 func RedactMT940(r io.Reader, w io.Writer, opts Options) error {
@@ -610,7 +873,15 @@ func RedactMT940(r io.Reader, w io.Writer, opts Options) error {
 	if err != nil {
 		return err
 	}
-	stream, err := lexer.TokenizeMT940(r)
+	lim := audit.EffectiveMaxStreamBytes()
+	raw, err := io.ReadAll(io.LimitReader(r, lim+1))
+	if err != nil {
+		return fmt.Errorf("read mt940 stream: %w", err)
+	}
+	if int64(len(raw)) > lim {
+		return fmt.Errorf("mt940 stream exceeds maximum size of %d bytes", lim)
+	}
+	stream, err := lexer.TokenizeMT940Bytes(raw)
 	if err != nil {
 		return err
 	}
@@ -622,6 +893,9 @@ func RedactMT940Bytes(raw []byte, w io.Writer, opts Options) error {
 	unknownMode, err := normalizeUnknownMode(opts.UnknownMode)
 	if err != nil {
 		return err
+	}
+	if lim := audit.EffectiveMaxStreamBytes(); int64(len(raw)) > lim {
+		return fmt.Errorf("mt940 stream exceeds maximum size of %d bytes", lim)
 	}
 	stream, err := lexer.TokenizeMT940Bytes(raw)
 	if err != nil {
@@ -678,10 +952,51 @@ func redactMT940Stream(stream *lexer.MT940Stream, w io.Writer, opts Options, unk
 				out.WriteString(":61:" + redactMT940Line61(tag.Value, seed) + le)
 			case "86":
 				out.WriteString(":86:" + token("NARR", tag.Value, seed, 16) + le)
-			case "28", "28C", "60F", "60M", "62F", "62M", "64", "65":
-				for _, rl := range tag.RawLines {
-					out.WriteString(rl + le)
+			case "28", "28C":
+				if _, _, _, ok := audit.ParseMT940Tag28C(tag.Value); !ok || len(tag.RawLines) > 1 {
+					if unknownMode != "mask" {
+						return fmt.Errorf("%w: mt940 tag :%s: invalid or multi-line on line %d", ErrUnknownRecord, tag.Tag, tag.LineNum)
+					}
+					out.WriteString(":" + tag.Tag + ":" + token("TAG", tag.Value, seed, 12) + le)
+					continue
 				}
+				out.WriteString(tag.RawLines[0] + le)
+			case "60F", "60M", "62F", "62M", "64", "65":
+				if _, err := audit.ParseMT940Balance(tag.Tag, tag.Value); err != nil || len(tag.RawLines) > 1 {
+					if unknownMode != "mask" {
+						return fmt.Errorf("%w: mt940 tag :%s: invalid or multi-line on line %d", ErrUnknownRecord, tag.Tag, tag.LineNum)
+					}
+					out.WriteString(":" + tag.Tag + ":" + token("TAG", tag.Value, seed, 12) + le)
+					continue
+				}
+				out.WriteString(tag.RawLines[0] + le)
+			case "13D":
+				if len(tag.RawLines) > 1 || !isValidMT940Tag13D(tag.Value) {
+					if unknownMode != "mask" {
+						return fmt.Errorf("%w: mt940 tag :13D: invalid or multi-line on line %d", ErrUnknownRecord, tag.LineNum)
+					}
+					out.WriteString(":13D:" + token("TAG", tag.Value, seed, 12) + le)
+					continue
+				}
+				out.WriteString(tag.RawLines[0] + le)
+			case "34F":
+				if len(tag.RawLines) > 1 || !isValidMT940Tag34F(tag.Value) {
+					if unknownMode != "mask" {
+						return fmt.Errorf("%w: mt940 tag :34F: invalid or multi-line on line %d", ErrUnknownRecord, tag.LineNum)
+					}
+					out.WriteString(":34F:" + token("TAG", tag.Value, seed, 12) + le)
+					continue
+				}
+				out.WriteString(tag.RawLines[0] + le)
+			case "90D", "90C":
+				if len(tag.RawLines) > 1 || !isValidMT940Tag90(tag.Value) {
+					if unknownMode != "mask" {
+						return fmt.Errorf("%w: mt940 tag :%s: invalid or multi-line on line %d", ErrUnknownRecord, tag.Tag, tag.LineNum)
+					}
+					out.WriteString(":" + tag.Tag + ":" + token("TAG", tag.Value, seed, 12) + le)
+					continue
+				}
+				out.WriteString(tag.RawLines[0] + le)
 			default:
 				if unknownMode != "mask" {
 					return fmt.Errorf("%w: mt940 tag :%s: line %d", ErrUnknownRecord, tag.Tag, tag.LineNum)
@@ -690,7 +1005,11 @@ func redactMT940Stream(stream *lexer.MT940Stream, w io.Writer, opts Options, unk
 			}
 		}
 		if stmt.Trailer != "" {
-			out.WriteString(stmt.Trailer + le)
+			if opts.RedactRouting {
+				out.WriteString(redactMT940Trailer(stmt.Trailer, seed) + le)
+			} else {
+				out.WriteString(stmt.Trailer + le)
+			}
 		} else if i < len(stream.Statements)-1 && stmt.Header != "" {
 			out.WriteString("-" + le)
 		}
@@ -724,11 +1043,9 @@ func redactMT940Line61(val string, seed string) string {
 	for pos < len(first) && ((first[pos] >= '0' && first[pos] <= '9') || first[pos] == ',' || first[pos] == '.') {
 		pos++
 	}
-	// Preserve 4-char SWIFT tx type (e.g. NTRF, NMSC).
-	if pos+4 <= len(first) {
+	// Preserve 4-char SWIFT tx type only when it strictly matches [SNF][A-Z0-9]{3} (e.g. NTRF, NMSC).
+	if pos+4 <= len(first) && isValidMT940TxType(first[pos:pos+4]) {
 		pos += 4
-	} else {
-		pos = len(first)
 	}
 	prefix := first[:pos]
 	refTail := strings.TrimSpace(first[pos:])
@@ -763,10 +1080,10 @@ func redactMT940HeaderLine(line, seed string, redactRouting bool) string {
 		case redactRouting && (strings.HasPrefix(blk, "{1:F01") || strings.HasPrefix(blk, "{1:F21")) && len(blk) >= 19:
 			lt := synthLT12(blk[6:18], seed)
 			out.WriteString(blk[:6] + lt + blk[18:])
-		case redactRouting && (strings.HasPrefix(blk, "{2:I940") || strings.HasPrefix(blk, "{2:I950")) && len(blk) >= 20:
+		case redactRouting && (strings.HasPrefix(blk, "{2:I940") || strings.HasPrefix(blk, "{2:I950") || strings.HasPrefix(blk, "{2:I942")) && len(blk) >= 20:
 			lt := synthLT12(blk[7:19], seed)
 			out.WriteString(blk[:7] + lt + blk[19:])
-		case redactRouting && (strings.HasPrefix(blk, "{2:O940") || strings.HasPrefix(blk, "{2:O950")) && len(blk) >= 30:
+		case redactRouting && (strings.HasPrefix(blk, "{2:O940") || strings.HasPrefix(blk, "{2:O950") || strings.HasPrefix(blk, "{2:O942")) && len(blk) >= 30:
 			lt := synthLT12(blk[17:29], seed)
 			out.WriteString(blk[:17] + lt + blk[29:])
 		default:
@@ -843,12 +1160,158 @@ func redactMT940Block3(blk, seed string) string {
 			out.WriteString("{121:" + syntheticUUIDv4(val, seed) + "}")
 		case "115":
 			out.WriteString("{115:" + token("A115", val, seed, 10) + "}")
+		case "433":
+			out.WriteString("{433:" + token("A433", val, seed, 12) + "}")
+		case "434":
+			out.WriteString("{434:" + token("A434", val, seed, 12) + "}")
 		default:
 			out.WriteString(sub)
 		}
 	}
 	out.WriteByte('}')
 	return out.String()
+}
+
+func redactMT940Trailer(trailer, seed string) string {
+	var out strings.Builder
+	i := 0
+	for i < len(trailer) {
+		if trailer[i] != '{' {
+			out.WriteByte(trailer[i])
+			i++
+			continue
+		}
+		end := consumeBalancedFIN(trailer[i:])
+		if end <= 0 {
+			out.WriteString(trailer[i:])
+			break
+		}
+		blk := trailer[i : i+end]
+		i += end
+		if strings.HasPrefix(blk, "{5:") && strings.HasSuffix(blk, "}") {
+			out.WriteString(redactMT940Block5(blk, seed))
+		} else {
+			out.WriteString(blk)
+		}
+	}
+	return out.String()
+}
+
+func redactMT940Block5(blk, seed string) string {
+	inner := blk[3 : len(blk)-1]
+	var out strings.Builder
+	out.WriteString("{5:")
+	pos := 0
+	for pos < len(inner) {
+		if inner[pos] != '{' {
+			out.WriteByte(inner[pos])
+			pos++
+			continue
+		}
+		end := consumeBalancedFIN(inner[pos:])
+		if end <= 0 {
+			out.WriteString(inner[pos:])
+			break
+		}
+		sub := inner[pos : pos+end]
+		pos += end
+		colon := strings.IndexByte(sub, ':')
+		if colon <= 1 || !strings.HasSuffix(sub, "}") {
+			out.WriteString(sub)
+			continue
+		}
+		tag := sub[1:colon]
+		val := sub[colon+1 : len(sub)-1]
+		if val == "" || (tag == "CHK" && len(val) == 12 && isHexString(val)) {
+			out.WriteString(sub)
+			continue
+		}
+		out.WriteString("{" + tag + ":" + token("B5", val, seed, 12) + "}")
+	}
+	out.WriteByte('}')
+	return out.String()
+}
+
+func isHexString(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidMT940TxType(s string) bool {
+	if len(s) != 4 {
+		return false
+	}
+	if s[0] != 'S' && s[0] != 'N' && s[0] != 'F' {
+		return false
+	}
+	for i := 1; i < 4; i++ {
+		c := s[i]
+		if !((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidMT940Tag13D(val string) bool {
+	s := strings.TrimSpace(val)
+	if len(s) != 15 {
+		return false
+	}
+	if !isDigits(s[:10]) || (s[10] != '+' && s[10] != '-') || !isDigits(s[11:15]) {
+		return false
+	}
+	return true
+}
+
+func isValidMT940Tag34F(val string) bool {
+	s := strings.TrimSpace(val)
+	if len(s) < 5 || !isThreeUpperLetters(s[:3]) {
+		return false
+	}
+	rest := s[3:]
+	if rest[0] == 'C' || rest[0] == 'D' {
+		rest = rest[1:]
+	}
+	return isMT940AmountChars(rest)
+}
+
+func isValidMT940Tag90(val string) bool {
+	s := strings.TrimSpace(val)
+	i := 0
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+	}
+	if i == 0 || i+3 >= len(s) || !isThreeUpperLetters(s[i:i+3]) {
+		return false
+	}
+	return isMT940AmountChars(s[i+3:])
+}
+
+func isMT940AmountChars(s string) bool {
+	if s == "" || len(s) > 15 {
+		return false
+	}
+	commas := 0
+	digits := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] >= '0' && s[i] <= '9' {
+			digits++
+		} else if s[i] == ',' {
+			commas++
+		} else {
+			return false
+		}
+	}
+	return digits > 0 && commas <= 1
 }
 
 func digestHex(prefix, input, seed string) string {

@@ -64,8 +64,12 @@ func ParseMT940Block2MessageType(header string) string {
 }
 
 // ParseMT940Tag28C parses `:28C:` (`statement_num/sequence_num` or `statement_num`).
+// Rejects multi-line continuations so unexpected trailing lines cannot smuggle unparsed data.
 func ParseMT940Tag28C(val string) (stmtNum, seqNum int, hasSeq, ok bool) {
-	s := strings.TrimSpace(strings.SplitN(val, "\n", 2)[0])
+	if strings.ContainsAny(val, "\r\n") {
+		return 0, 0, false, false
+	}
+	s := strings.TrimSpace(val)
 	if s == "" {
 		return 0, 0, false, false
 	}
@@ -114,15 +118,22 @@ func ResolveMT940StatementCurrency(stmt lexer.MT940Statement) (currency string, 
 
 // AuditMT940 reads an MT940 stream and verifies :60F: + net(:61:) == :62F: in int64 minor units.
 func AuditMT940(r io.Reader) (*Report, error) {
-	stream, err := lexer.TokenizeMT940(r)
+	lim := EffectiveMaxStreamBytes()
+	raw, err := io.ReadAll(io.LimitReader(r, lim+1))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read mt940 stream: %w", err)
 	}
-	return AuditMT940Stream(stream), nil
+	if int64(len(raw)) > lim {
+		return nil, fmt.Errorf("mt940 stream exceeds maximum size of %d bytes", lim)
+	}
+	return AuditMT940Bytes(raw)
 }
 
 // AuditMT940Bytes verifies :60F: + net(:61:) == :62F: in int64 minor units on an in-memory MT940 byte slice.
 func AuditMT940Bytes(raw []byte) (*Report, error) {
+	if lim := EffectiveMaxStreamBytes(); int64(len(raw)) > lim {
+		return nil, fmt.Errorf("mt940 stream exceeds maximum size of %d bytes", lim)
+	}
 	stream, err := lexer.TokenizeMT940Bytes(raw)
 	if err != nil {
 		return nil, err
@@ -388,6 +399,17 @@ func AuditMT940Stream(stream *lexer.MT940Stream) *Report {
 						Message:  fmt.Sprintf("statement #%d currency mismatch on :%s:", stmt.Index, tag.Tag),
 					})
 				}
+			case "21", "13D", "34F", "90D", "90C":
+				// Recognized Category-9 MT940/MT942 auxiliary tags.
+			default:
+				stmtHasParseEr = true
+				rep.Errors = append(rep.Errors, Issue{
+					Severity: SeverityError,
+					Code:     "MT940_UNKNOWN_TAG",
+					Line:     tag.LineNum,
+					Record:   tag.Tag,
+					Message:  fmt.Sprintf("statement #%d unrecognized SWIFT tag :%s:", stmt.Index, tag.Tag),
+				})
 			}
 		}
 
@@ -598,8 +620,12 @@ func AuditMT940Stream(stream *lexer.MT940Stream) *Report {
 }
 
 // ParseMT940Balance parses :<60F|60M|62F|62M|64|65>: value `<C|D><YYMMDD><CCC><amount>`.
+// Rejects multi-line continuations so unexpected trailing lines cannot smuggle unparsed data.
 func ParseMT940Balance(tag, val string) (*MT940Balance, error) {
-	firstLine := strings.TrimSpace(strings.SplitN(val, "\n", 2)[0])
+	if strings.ContainsAny(val, "\r\n") {
+		return nil, fmt.Errorf("unexpected multi-line continuation on single-line balance tag")
+	}
+	firstLine := strings.TrimSpace(val)
 	if len(firstLine) < 11 {
 		return nil, fmt.Errorf("balance too short (len=%d)", len(firstLine))
 	}

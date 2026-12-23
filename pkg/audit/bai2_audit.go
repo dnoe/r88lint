@@ -15,6 +15,18 @@ import (
 // MaxStreamBytes bounds streaming audit and redaction helpers (defaults to lexer.MaxStreamBytes = 64 MiB).
 var MaxStreamBytes int64 = lexer.MaxStreamBytes
 
+// EffectiveMaxStreamBytes returns the active stream byte cap, honoring dynamic
+// mutations to either audit.MaxStreamBytes or lexer.MaxStreamBytes.
+func EffectiveMaxStreamBytes() int64 {
+	if MaxStreamBytes > 0 && (lexer.MaxStreamBytes <= 0 || MaxStreamBytes < lexer.MaxStreamBytes) {
+		return MaxStreamBytes
+	}
+	if lexer.MaxStreamBytes > 0 {
+		return lexer.MaxStreamBytes
+	}
+	return MaxStreamBytes
+}
+
 // IssueSeverity categorizes an audit diagnostic.
 type IssueSeverity string
 
@@ -74,15 +86,22 @@ type BAI2SummaryItem struct {
 
 // AuditBAI2 reads a BAI2 stream and runs full structural and 49/98/99 exact int64 verification.
 func AuditBAI2(r io.Reader) (*Report, error) {
-	stream, err := lexer.TokenizeBAI2(r)
+	lim := EffectiveMaxStreamBytes()
+	raw, err := io.ReadAll(io.LimitReader(r, lim+1))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read bai2 stream: %w", err)
 	}
-	return AuditBAI2Stream(stream), nil
+	if int64(len(raw)) > lim {
+		return nil, fmt.Errorf("bai2 stream exceeds maximum size of %d bytes", lim)
+	}
+	return AuditBAI2Bytes(raw)
 }
 
 // AuditBAI2Bytes runs full structural and 49/98/99 exact int64 verification on an in-memory BAI2 byte slice.
 func AuditBAI2Bytes(raw []byte) (*Report, error) {
+	if lim := EffectiveMaxStreamBytes(); int64(len(raw)) > lim {
+		return nil, fmt.Errorf("bai2 stream exceeds maximum size of %d bytes", lim)
+	}
 	stream, err := lexer.TokenizeBAI2Bytes(raw)
 	if err != nil {
 		return nil, err
