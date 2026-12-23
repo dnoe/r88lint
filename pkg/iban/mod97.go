@@ -44,6 +44,37 @@ var iso13616Lengths = map[string]int{
 	"UA": 29,
 	"VA": 22, "VG": 24,
 	"XK": 20,
+	"YE": 30,
+}
+
+// iso3166Alpha2 lists all assigned ISO 3166-1 alpha-2 country/territory codes (plus XK).
+var iso3166Alpha2 = map[string]struct{}{
+	"AD": {}, "AE": {}, "AF": {}, "AG": {}, "AI": {}, "AL": {}, "AM": {}, "AO": {}, "AQ": {}, "AR": {}, "AS": {}, "AT": {}, "AU": {}, "AW": {}, "AX": {}, "AZ": {},
+	"BA": {}, "BB": {}, "BD": {}, "BE": {}, "BF": {}, "BG": {}, "BH": {}, "BI": {}, "BJ": {}, "BL": {}, "BM": {}, "BN": {}, "BO": {}, "BQ": {}, "BR": {}, "BS": {}, "BT": {}, "BV": {}, "BW": {}, "BY": {}, "BZ": {},
+	"CA": {}, "CC": {}, "CD": {}, "CF": {}, "CG": {}, "CH": {}, "CI": {}, "CK": {}, "CL": {}, "CM": {}, "CN": {}, "CO": {}, "CR": {}, "CU": {}, "CV": {}, "CW": {}, "CX": {}, "CY": {}, "CZ": {},
+	"DE": {}, "DJ": {}, "DK": {}, "DM": {}, "DO": {}, "DZ": {},
+	"EC": {}, "EE": {}, "EG": {}, "EH": {}, "ER": {}, "ES": {}, "ET": {},
+	"FI": {}, "FJ": {}, "FK": {}, "FM": {}, "FO": {}, "FR": {},
+	"GA": {}, "GB": {}, "GD": {}, "GE": {}, "GF": {}, "GG": {}, "GH": {}, "GI": {}, "GL": {}, "GM": {}, "GN": {}, "GP": {}, "GQ": {}, "GR": {}, "GS": {}, "GT": {}, "GU": {}, "GW": {}, "GY": {},
+	"HK": {}, "HM": {}, "HN": {}, "HR": {}, "HT": {}, "HU": {},
+	"ID": {}, "IE": {}, "IL": {}, "IM": {}, "IN": {}, "IO": {}, "IQ": {}, "IR": {}, "IS": {}, "IT": {},
+	"JE": {}, "JM": {}, "JO": {}, "JP": {},
+	"KE": {}, "KG": {}, "KH": {}, "KI": {}, "KM": {}, "KN": {}, "KP": {}, "KR": {}, "KW": {}, "KY": {}, "KZ": {},
+	"LA": {}, "LB": {}, "LC": {}, "LI": {}, "LK": {}, "LR": {}, "LS": {}, "LT": {}, "LU": {}, "LV": {}, "LY": {},
+	"MA": {}, "MC": {}, "MD": {}, "ME": {}, "MF": {}, "MG": {}, "MH": {}, "MK": {}, "ML": {}, "MM": {}, "MN": {}, "MO": {}, "MP": {}, "MQ": {}, "MR": {}, "MS": {}, "MT": {}, "MU": {}, "MV": {}, "MW": {}, "MX": {}, "MY": {}, "MZ": {},
+	"NA": {}, "NC": {}, "NE": {}, "NF": {}, "NG": {}, "NI": {}, "NL": {}, "NO": {}, "NP": {}, "NR": {}, "NU": {}, "NZ": {},
+	"OM": {},
+	"PA": {}, "PE": {}, "PF": {}, "PG": {}, "PH": {}, "PK": {}, "PL": {}, "PM": {}, "PN": {}, "PR": {}, "PS": {}, "PT": {}, "PW": {}, "PY": {},
+	"QA": {},
+	"RE": {}, "RO": {}, "RS": {}, "RU": {}, "RW": {},
+	"SA": {}, "SB": {}, "SC": {}, "SD": {}, "SE": {}, "SG": {}, "SH": {}, "SI": {}, "SJ": {}, "SK": {}, "SL": {}, "SM": {}, "SN": {}, "SO": {}, "SR": {}, "SS": {}, "ST": {}, "SV": {}, "SX": {}, "SY": {}, "SZ": {},
+	"TC": {}, "TD": {}, "TF": {}, "TG": {}, "TH": {}, "TJ": {}, "TK": {}, "TL": {}, "TM": {}, "TN": {}, "TO": {}, "TR": {}, "TT": {}, "TV": {}, "TW": {}, "TZ": {},
+	"UA": {}, "UG": {}, "UM": {}, "US": {}, "UY": {}, "UZ": {},
+	"VA": {}, "VC": {}, "VE": {}, "VG": {}, "VI": {}, "VN": {}, "VU": {},
+	"WF": {}, "WS": {},
+	"XK": {},
+	"YE": {}, "YT": {},
+	"ZA": {}, "ZM": {}, "ZW": {},
 }
 
 // CountryLength returns the ISO 13616 IBAN length for a 2-letter uppercase country code, if registered.
@@ -78,7 +109,11 @@ func ValidateIBAN(raw string) error {
 		}
 	}
 	cc := raw[:2]
-	if expectedLen, known := iso13616Lengths[cc]; known && len(raw) != expectedLen {
+	expectedLen, known := iso13616Lengths[cc]
+	if !known {
+		return ErrInvalidIBANFormat
+	}
+	if len(raw) != expectedLen {
 		return ErrInvalidIBANLength
 	}
 	if mod97IBAN(raw) != 1 {
@@ -124,9 +159,6 @@ func SyntheticIBAN(original, seed string) string {
 		if l, ok := iso13616Lengths[cand]; ok {
 			cc = cand
 			totalLen = l
-		} else if len(trimmed) >= 15 && len(trimmed) <= 34 {
-			cc = cand
-			totalLen = len(trimmed)
 		}
 	}
 	bbanLen := totalLen - 4
@@ -152,24 +184,52 @@ func SyntheticIBAN(original, seed string) string {
 	return cc + chk + bbanStr
 }
 
-// ValidateBIC validates an ISO 9362 8- or 11-character uppercase BIC / BICFI code.
+// ValidateBIC validates an ISO 9362:2019 8- or 11-character uppercase BIC / BICFI code
+// matching ISO 20022 XSD BICFIDec2014Identifier (`[A-Z0-9]{4,4}[A-Z]{2,2}[A-Z0-9]{2,2}([A-Z0-9]{3,3}){0,1}`)
+// with assigned ISO 3166-1 alpha-2 country code and non-reserved location characters `[A-Z2-9][A-NP-Z0-9]`.
 func ValidateBIC(raw string) error {
 	if len(raw) != 8 && len(raw) != 11 {
 		return ErrInvalidBIC
 	}
-	// First 4 chars: institution/bank code (letters A-Z; ISO 9362:2019 allows alphanumeric in party prefix, standard bank BICs A-Z0-9, country [4:6] strictly A-Z).
 	for i := 0; i < 4; i++ {
 		c := raw[i]
 		if !((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
 			return ErrInvalidBIC
 		}
 	}
-	// Country code [4:6] must be uppercase ISO 3166-1 alpha-2 letters.
-	if raw[4] < 'A' || raw[4] > 'Z' || raw[5] < 'A' || raw[5] > 'Z' {
+	return validateBICCountryLocBranch(raw)
+}
+
+// ValidateBIC2008 validates an ISO 9362:2008 8- or 11-character BIC (`BICIdentifier` in pain.001.001.02..07),
+// requiring strictly alphabetic `[A-Z]{4}` institution prefix in addition to ISO 3166-1 country and location rules.
+func ValidateBIC2008(raw string) error {
+	if len(raw) != 8 && len(raw) != 11 {
 		return ErrInvalidBIC
 	}
-	// Location [6:8] and optional branch [8:11]: uppercase alphanumeric.
-	for i := 6; i < len(raw); i++ {
+	for i := 0; i < 4; i++ {
+		c := raw[i]
+		if c < 'A' || c > 'Z' {
+			return ErrInvalidBIC
+		}
+	}
+	return validateBICCountryLocBranch(raw)
+}
+
+func validateBICCountryLocBranch(raw string) error {
+	cc := raw[4:6]
+	if _, ok := iso3166Alpha2[cc]; !ok {
+		return ErrInvalidBIC
+	}
+	// Location [6:8] must match ISO 20022 XSD pattern [A-Z2-9][A-NP-Z0-9].
+	l0, l1 := raw[6], raw[7]
+	if !((l0 >= 'A' && l0 <= 'Z') || (l0 >= '2' && l0 <= '9')) {
+		return ErrInvalidBIC
+	}
+	if !((l1 >= 'A' && l1 <= 'N') || (l1 >= 'P' && l1 <= 'Z') || (l1 >= '0' && l1 <= '9')) {
+		return ErrInvalidBIC
+	}
+	// Optional branch [8:11]: uppercase alphanumeric.
+	for i := 8; i < len(raw); i++ {
 		c := raw[i]
 		if !((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
 			return ErrInvalidBIC
@@ -181,6 +241,11 @@ func ValidateBIC(raw string) error {
 // IsValidBIC reports whether raw is a valid 8- or 11-character BICFI.
 func IsValidBIC(raw string) bool {
 	return ValidateBIC(raw) == nil
+}
+
+// IsValidBIC2008 reports whether raw is a valid ISO 9362:2008 BICIdentifier (`[A-Z]{4}` prefix).
+func IsValidBIC2008(raw string) bool {
+	return ValidateBIC2008(raw) == nil
 }
 
 // SyntheticBIC returns a deterministic 8- or 11-character ISO 9362 BIC preserving country code [4:6].

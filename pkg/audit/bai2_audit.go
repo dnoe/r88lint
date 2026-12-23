@@ -226,8 +226,18 @@ func AuditBAI2Stream(stream *lexer.BAI2Stream) *Report {
 			if !has01 {
 				addErr("BAI2_MISSING_01", rec.LineNum, "02", "group header 02 encountered before file header 01")
 			}
+			if inAccount {
+				addErr("BAI2_UNCLOSED_ACCOUNT", rec.LineNum, "02", "new group 02 started before previous account closed with 49")
+				if inGroup {
+					groupPhysicalLines += accountPhysicalLines
+				} else {
+					filePhysicalLines += accountPhysicalLines
+				}
+				inAccount = false
+			}
 			if inGroup {
 				addErr("BAI2_UNCLOSED_GROUP", rec.LineNum, "02", "new group 02 started before previous group closed with 98")
+				filePhysicalLines += groupPhysicalLines
 			}
 			inGroup = true
 			groupIndex++
@@ -260,9 +270,9 @@ func AuditBAI2Stream(stream *lexer.BAI2Stream) *Report {
 			}
 			groupCurrency = "USD"
 			if len(groupFields) > 6 && strings.TrimSpace(groupFields[6]) != "" {
-				rawCcy := strings.ToUpper(strings.TrimSpace(groupFields[6]))
-				if !isThreeUpperAlpha(rawCcy) {
-					addErr("BAI2_INVALID_CURRENCY", rec.LineNum, "02", "invalid 3-letter ISO currency code in group header 02")
+				rawCcy := strings.TrimSpace(groupFields[6])
+				if !isThreeUpperAlpha(rawCcy) || !baicodes.IsValidISO4217(rawCcy) {
+					addErr("BAI2_INVALID_CURRENCY", rec.LineNum, "02", "invalid 3-letter ISO 4217 currency code in group header 02")
 				} else {
 					groupCurrency = rawCcy
 				}
@@ -279,6 +289,7 @@ func AuditBAI2Stream(stream *lexer.BAI2Stream) *Report {
 			}
 			if inAccount {
 				addErr("BAI2_UNCLOSED_ACCOUNT", rec.LineNum, "03", "new account 03 started before previous account closed with 49")
+				groupPhysicalLines += accountPhysicalLines
 			}
 			inAccount = true
 			accountIndex++
@@ -292,9 +303,9 @@ func AuditBAI2Stream(stream *lexer.BAI2Stream) *Report {
 			}
 			merged03 := Merge03Fields(rec)
 			if len(merged03) > 2 && strings.TrimSpace(merged03[2]) != "" {
-				rawCcy := strings.ToUpper(strings.TrimSpace(merged03[2]))
-				if !isThreeUpperAlpha(rawCcy) {
-					addErr("BAI2_INVALID_CURRENCY", rec.LineNum, "03", "invalid 3-letter ISO currency code in account header 03")
+				rawCcy := strings.TrimSpace(merged03[2])
+				if !isThreeUpperAlpha(rawCcy) || !baicodes.IsValidISO4217(rawCcy) {
+					addErr("BAI2_INVALID_CURRENCY", rec.LineNum, "03", "invalid 3-letter ISO 4217 currency code in account header 03")
 				} else {
 					accountCurrency = rawCcy
 				}
@@ -318,6 +329,8 @@ func AuditBAI2Stream(stream *lexer.BAI2Stream) *Report {
 					addWarn("BAI2_CUSTOM_TYPE_CODE", rec.LineNum, "03", fmt.Sprintf("bank-defined custom BAI2 code %s", s.TypeCode))
 				} else if ok && info.Level == baicodes.LevelDetail {
 					addErr("BAI2_WRONG_CODE_LEVEL", rec.LineNum, "03", fmt.Sprintf("detail BAI2 code %s used in 03 summary record", s.TypeCode))
+				} else if ok && info.Level == baicodes.LevelSummary && s.AmountMinor < 0 {
+					addErr("BAI2_NEGATIVE_SUMMARY_AMOUNT", rec.LineNum, "03", fmt.Sprintf("summary BAI2 code %s must have unsigned amount", s.TypeCode))
 				}
 				var addOvf error
 				accountRunningSum, addOvf = baicodes.SafeAddInt64(accountRunningSum, s.AmountMinor)
@@ -376,6 +389,8 @@ func AuditBAI2Stream(stream *lexer.BAI2Stream) *Report {
 			accountPhysicalLines += physLines
 			if len(rec.Fields) < 3 {
 				addErr("BAI2_MALFORMED_49", rec.LineNum, "49", "record 49 missing control total or record count")
+				groupAccountCount++
+				groupPhysicalLines += accountPhysicalLines
 				inAccount = false
 				continue
 			}
@@ -430,6 +445,7 @@ func AuditBAI2Stream(stream *lexer.BAI2Stream) *Report {
 		case "98":
 			if inAccount {
 				addErr("BAI2_UNCLOSED_ACCOUNT", rec.LineNum, "98", "group trailer 98 encountered while account 03 was not closed by 49")
+				groupPhysicalLines += accountPhysicalLines
 				inAccount = false
 			}
 			if !inGroup {
@@ -439,6 +455,8 @@ func AuditBAI2Stream(stream *lexer.BAI2Stream) *Report {
 			groupPhysicalLines += physLines
 			if len(rec.Fields) < 4 {
 				addErr("BAI2_MALFORMED_98", rec.LineNum, "98", "record 98 missing control total, account count, or record count")
+				fileGroupCount++
+				filePhysicalLines += groupPhysicalLines
 				inGroup = false
 				continue
 			}
@@ -618,7 +636,18 @@ func Extract03Summaries(rec lexer.BAI2Record) ([]BAI2SummaryItem, []string, []st
 	for idx < len(fields) {
 		tcode := strings.TrimSpace(fields[idx])
 		if tcode == "" {
-			idx++
+			if idx == len(fields)-1 {
+				break
+			}
+			// Empty type code slot inside a 4-tuple: advance past the full tuple rather than shifting by 1.
+			errs = append(errs, "empty 03 summary type code")
+			nextIdx := idx + 3
+			if nextIdx < len(fields) {
+				_, aft, _ := lexer.ConsumeFundsFields(fields, nextIdx)
+				idx = aft
+			} else {
+				break
+			}
 			continue
 		}
 		if idx+1 >= len(fields) {
@@ -634,7 +663,7 @@ func Extract03Summaries(rec lexer.BAI2Record) ([]BAI2SummaryItem, []string, []st
 		if idx+2 < len(fields) && strings.TrimSpace(fields[idx+2]) != "" {
 			itemCnt, err = strconv.ParseInt(strings.TrimSpace(fields[idx+2]), 10, 64)
 			if err != nil {
-				warns = append(warns, fmt.Sprintf("non-integer item count for 03 summary code %s", safeTypeCode(tcode)))
+				errs = append(errs, fmt.Sprintf("non-integer item count for 03 summary code %s", safeTypeCode(tcode)))
 			} else if itemCnt < 0 {
 				errs = append(errs, fmt.Sprintf("negative item count for 03 summary code %s", safeTypeCode(tcode)))
 			}
@@ -660,55 +689,53 @@ func Extract03Summaries(rec lexer.BAI2Record) ([]BAI2SummaryItem, []string, []st
 	return items, errs, warns
 }
 
-// Merge03Fields combines a 03 record's fields with its attached 88 continuation lines,
-// preserving explicit empty funds_type slots before line breaks while still eliding
-// decorative trailing commas after complete 4-field summary tuples.
+// Merge03Fields combines a 03 record's fields with its attached 88 continuation lines
+// in O(K) amortized time. It strips the trailing empty field produced by a continuation ",/"
+// on mid-tuple wraps and after complete tuples, while preserving an explicit empty funds_type
+// slot when the next 88 line begins a new 3-digit summary type code (e.g. ZBA `03,...,010,100,,/` + `88,015,...`).
 func Merge03Fields(rec lexer.BAI2Record) []string {
 	merged := make([]string, len(rec.Fields))
 	copy(merged, rec.Fields)
 	prevBody := strings.TrimRight(rec.Body, " \t")
+	cursor := 3
+
+	advanceComplete := func(limit int) {
+		for cursor < limit {
+			if strings.TrimSpace(merged[cursor]) == "" {
+				cursor++
+				continue
+			}
+			if cursor+3 >= limit {
+				break
+			}
+			_, aft, fErr := lexer.ConsumeFundsFields(merged[:limit], cursor+3)
+			if fErr != "" {
+				break
+			}
+			cursor = aft
+		}
+	}
 
 	for _, cont := range rec.Continuations {
+		payload := lexer.ContinuationPayload(cont.Body)
+		var contFields []string
+		if payload != "" {
+			contFields = lexer.SplitRecordFields(payload)
+		}
 		if strings.HasSuffix(prevBody, ",") && len(merged) > 0 && merged[len(merged)-1] == "" {
-			if isComplete03Prefix(merged[:len(merged)-1]) {
-				merged = merged[:len(merged)-1]
+			limit := len(merged) - 1
+			advanceComplete(limit)
+			keepEmptyFunds := limit == cursor+3 && len(contFields) > 0 && isThreeASCIIUint(strings.TrimSpace(contFields[0]))
+			if !keepEmptyFunds {
+				merged = merged[:limit]
 			}
 		}
-		payload := lexer.ContinuationPayload(cont.Body)
-		if payload != "" {
-			merged = append(merged, lexer.SplitRecordFields(payload)...)
+		if len(contFields) > 0 {
+			merged = append(merged, contFields...)
 		}
 		prevBody = strings.TrimRight(cont.Body, " \t")
 	}
 	return merged
-}
-
-func isComplete03Prefix(fields []string) bool {
-	if len(fields) < 3 {
-		return false
-	}
-	idx := 3
-	for idx < len(fields) {
-		tcode := strings.TrimSpace(fields[idx])
-		if tcode == "" {
-			idx++
-			continue
-		}
-		if idx+1 >= len(fields) {
-			return false
-		}
-		nextIdx := idx + 3
-		if nextIdx >= len(fields) {
-			// item_count or funds_type slot has not appeared yet.
-			return false
-		}
-		_, aft, fErr := lexer.ConsumeFundsFields(fields, nextIdx)
-		if fErr != "" {
-			return false
-		}
-		idx = aft
-	}
-	return idx == len(fields)
 }
 
 // MergeRecordFields combines a header record (01 or 02) with its attached 88 continuations.
@@ -751,7 +778,7 @@ func Extract16Detail(rec lexer.BAI2Record) BAI2Detail16 {
 
 	ft, nextIdx, fErr := lexer.ConsumeFundsFields(merged, 3)
 	contIdx := 0
-	for contIdx < len(rec.Continuations) && (fErr != "" || len(merged) <= nextIdx+1) {
+	for contIdx < len(rec.Continuations) && (fErr != "" || (strings.HasSuffix(prevBody, ",") && len(merged) <= nextIdx+1)) {
 		if strings.HasSuffix(prevBody, ",") && len(merged) > 0 && merged[len(merged)-1] == "" {
 			merged = merged[:len(merged)-1]
 		}

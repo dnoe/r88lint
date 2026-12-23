@@ -50,7 +50,7 @@ var (
 // CurrencyDecimals returns the standard ISO 4217 minor-unit exponent for a currency code.
 func CurrencyDecimals(currency string) int {
 	switch strings.ToUpper(strings.TrimSpace(currency)) {
-	case "BIF", "CLP", "DJF", "GNF", "ISK", "JPY", "KMF", "KRW", "PYG", "RWF", "UGX", "VND", "VUV", "XAF", "XOF", "XPF":
+	case "BIF", "CLP", "DJF", "GNF", "ISK", "JPY", "KMF", "KRW", "PYG", "RWF", "UGX", "UYI", "VND", "VUV", "XAF", "XOF", "XPF":
 		return 0
 	case "BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND":
 		return 3
@@ -59,6 +59,37 @@ func CurrencyDecimals(currency string) int {
 	default:
 		return 2
 	}
+}
+
+// IsValidISO4217 reports whether currency is an active 3-letter uppercase ISO 4217 currency code.
+func IsValidISO4217(currency string) bool {
+	if len(currency) != 3 {
+		return false
+	}
+	_, ok := iso4217Currencies[currency]
+	return ok
+}
+
+var iso4217Currencies = map[string]struct{}{
+	"AED": {}, "AFN": {}, "ALL": {}, "AMD": {}, "ANG": {}, "AOA": {}, "ARS": {}, "AUD": {}, "AWG": {}, "AZN": {},
+	"BAM": {}, "BBD": {}, "BDT": {}, "BGN": {}, "BHD": {}, "BIF": {}, "BMD": {}, "BND": {}, "BOB": {}, "BOV": {},
+	"BRL": {}, "BSD": {}, "BTN": {}, "BWP": {}, "BYN": {}, "BZD": {}, "CAD": {}, "CDF": {}, "CHE": {}, "CHF": {},
+	"CHW": {}, "CLF": {}, "CLP": {}, "CNY": {}, "COP": {}, "COU": {}, "CRC": {}, "CUP": {}, "CVE": {}, "CZK": {},
+	"DJF": {}, "DKK": {}, "DOP": {}, "DZD": {}, "EGP": {}, "ERN": {}, "ETB": {}, "EUR": {}, "FJD": {}, "FKP": {},
+	"GBP": {}, "GEL": {}, "GHS": {}, "GIP": {}, "GMD": {}, "GNF": {}, "GTQ": {}, "GYD": {}, "HKD": {}, "HNL": {},
+	"HTG": {}, "HUF": {}, "IDR": {}, "ILS": {}, "INR": {}, "IQD": {}, "IRR": {}, "ISK": {}, "JMD": {}, "JOD": {},
+	"JPY": {}, "KES": {}, "KGS": {}, "KHR": {}, "KMF": {}, "KPW": {}, "KRW": {}, "KWD": {}, "KYD": {}, "KZT": {},
+	"LAK": {}, "LBP": {}, "LKR": {}, "LRD": {}, "LSL": {}, "LYD": {}, "MAD": {}, "MDL": {}, "MGA": {}, "MKD": {},
+	"MMK": {}, "MNT": {}, "MOP": {}, "MRU": {}, "MUR": {}, "MVR": {}, "MWK": {}, "MXN": {}, "MXV": {}, "MYR": {},
+	"MZN": {}, "NAD": {}, "NGN": {}, "NIO": {}, "NOK": {}, "NPR": {}, "NZD": {}, "OMR": {}, "PAB": {}, "PEN": {},
+	"PGK": {}, "PHP": {}, "PKR": {}, "PLN": {}, "PYG": {}, "QAR": {}, "RON": {}, "RSD": {}, "RUB": {}, "RWF": {},
+	"SAR": {}, "SBD": {}, "SCR": {}, "SDG": {}, "SEK": {}, "SGD": {}, "SHP": {}, "SLE": {}, "SLL": {}, "SOS": {},
+	"SRD": {}, "SSP": {}, "STN": {}, "SVC": {}, "SYP": {}, "SZL": {}, "THB": {}, "TJS": {}, "TMT": {}, "TND": {},
+	"TOP": {}, "TRY": {}, "TTD": {}, "TWD": {}, "TZS": {}, "UAH": {}, "UGX": {}, "USD": {}, "USN": {}, "UYI": {},
+	"UYU": {}, "UYW": {}, "UZS": {}, "VED": {}, "VES": {}, "VND": {}, "VUV": {}, "WST": {}, "XAF": {}, "XAG": {},
+	"XAU": {}, "XBA": {}, "XBB": {}, "XBC": {}, "XBD": {}, "XCD": {}, "XCG": {}, "XDR": {}, "XOF": {}, "XPD": {},
+	"XPF": {}, "XPT": {}, "XSU": {}, "XTS": {}, "XUA": {}, "XXX": {}, "YER": {}, "ZAR": {}, "ZMW": {}, "ZWG": {},
+	"ZWL": {},
 }
 
 // SafeAddInt64 returns a + b or ErrOverflow if the signed 64-bit sum overflows.
@@ -387,6 +418,7 @@ var registry = map[string]Info{
 	"227": {Code: "227", Level: LevelDetail, Polarity: PolarityCredit, Category: "FX", Description: "Standing Order"},
 	"229": {Code: "229", Level: LevelDetail, Polarity: PolarityCredit, Category: "FX", Description: "Miscellaneous International Credit"},
 	"230": {Code: "230", Level: LevelSummary, Polarity: PolarityCredit, Category: "Securities", Description: "Total Security Credits"},
+	"231": {Code: "231", Level: LevelSummary, Polarity: PolarityCredit, Category: "Collection", Description: "Total Collection Credits"},
 	"232": {Code: "232", Level: LevelDetail, Polarity: PolarityCredit, Category: "Securities", Description: "Sale of Debt Security"},
 	"233": {Code: "233", Level: LevelDetail, Polarity: PolarityCredit, Category: "Securities", Description: "Securities Sold"},
 	"234": {Code: "234", Level: LevelDetail, Polarity: PolarityCredit, Category: "Securities", Description: "Sale of Equity Security"},

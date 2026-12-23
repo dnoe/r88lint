@@ -52,10 +52,38 @@ func RedactPAIN001Bytes(raw []byte, w io.Writer, opts Options) error {
 
 	var (
 		stack       []string
+		charBuf     strings.Builder
 		hasDocument bool
 		hasInitn    bool
 		tokens      int
 	)
+
+	flushCharData := func() error {
+		if charBuf.Len() == 0 {
+			return nil
+		}
+		txt := charBuf.String()
+		charBuf.Reset()
+		trimmed := strings.TrimSpace(txt)
+		if trimmed == "" || len(stack) == 0 {
+			return enc.EncodeToken(xml.CharData([]byte(txt)))
+		}
+		cur := stack[len(stack)-1]
+		var masked string
+		if cur == "SplmtryData" || painInAncestor(stack, "SplmtryData") {
+			masked = painBoundedToken("EXT", trimmed, seed, 12)
+		} else {
+			var ok bool
+			masked, ok = maskPAIN001CharData(stack, trimmed, seed, opts.RedactRouting)
+			if !ok {
+				if unkMode != "mask" {
+					return fmt.Errorf("%w: unrecognized XML element <%s>", ErrUnknownRecord, cur)
+				}
+				masked = painBoundedToken("UNK", trimmed, seed, 12)
+			}
+		}
+		return enc.EncodeToken(xml.CharData([]byte(masked)))
+	}
 
 	for {
 		tok, err := dec.Token()
@@ -81,6 +109,9 @@ func RedactPAIN001Bytes(raw []byte, w io.Writer, opts Options) error {
 		case xml.Directive:
 			return fmt.Errorf("%w: XML directives are forbidden", audit.ErrXMLSecurity)
 		case xml.StartElement:
+			if err := flushCharData(); err != nil {
+				return err
+			}
 			local := t.Name.Local
 			parent := ""
 			if len(stack) > 0 {
@@ -104,17 +135,12 @@ func RedactPAIN001Bytes(raw []byte, w io.Writer, opts Options) error {
 			}
 
 			cleanSE := xml.StartElement{Name: xml.Name{Local: local}}
-			wroteXMLNS := false
-			wroteXSI := false
+			if len(stack) == 1 && t.Name.Space != "" {
+				cleanSE.Attr = append(cleanSE.Attr, xml.Attr{Name: xml.Name{Local: "xmlns"}, Value: strings.TrimSpace(t.Name.Space)})
+			}
+			needsXSI := false
 			for _, attr := range t.Attr {
 				if attr.Name.Space == "xmlns" || attr.Name.Local == "xmlns" {
-					if len(stack) == 1 && attr.Name.Space == "xmlns" && attr.Name.Local == "xsi" && !wroteXSI && attr.Value != "" {
-						cleanSE.Attr = append(cleanSE.Attr, xml.Attr{Name: xml.Name{Local: "xmlns:xsi"}, Value: attr.Value})
-						wroteXSI = true
-					} else if len(stack) == 1 && !wroteXMLNS && attr.Value != "" {
-						cleanSE.Attr = append(cleanSE.Attr, xml.Attr{Name: xml.Name{Local: "xmlns"}, Value: attr.Value})
-						wroteXMLNS = true
-					}
 					continue
 				}
 				if attr.Name.Local == "Ccy" && attr.Name.Space == "" {
@@ -122,7 +148,10 @@ func RedactPAIN001Bytes(raw []byte, w io.Writer, opts Options) error {
 					continue
 				}
 				if attr.Name.Space == "http://www.w3.org/2001/XMLSchema-instance" || attr.Name.Space == "xsi" {
-					cleanSE.Attr = append(cleanSE.Attr, xml.Attr{Name: xml.Name{Local: "xsi:" + attr.Name.Local}, Value: attr.Value})
+					if attr.Name.Local == "nil" || attr.Name.Local == "type" {
+						cleanSE.Attr = append(cleanSE.Attr, xml.Attr{Name: xml.Name{Local: "xsi:" + attr.Name.Local}, Value: attr.Value})
+						needsXSI = true
+					}
 					continue
 				}
 				cleanSE.Attr = append(cleanSE.Attr, xml.Attr{
@@ -130,14 +159,17 @@ func RedactPAIN001Bytes(raw []byte, w io.Writer, opts Options) error {
 					Value: painBoundedToken("ATTR", attr.Value, seed, 10),
 				})
 			}
-			if len(stack) == 1 && !wroteXMLNS && t.Name.Space != "" {
-				cleanSE.Attr = append(cleanSE.Attr, xml.Attr{Name: xml.Name{Local: "xmlns"}, Value: t.Name.Space})
+			if needsXSI {
+				cleanSE.Attr = append([]xml.Attr{{Name: xml.Name{Local: "xmlns:xsi"}, Value: "http://www.w3.org/2001/XMLSchema-instance"}}, cleanSE.Attr...)
 			}
 			if err := enc.EncodeToken(cleanSE); err != nil {
 				return err
 			}
 
 		case xml.EndElement:
+			if err := flushCharData(); err != nil {
+				return err
+			}
 			if len(stack) > 0 {
 				stack = stack[:len(stack)-1]
 			}
@@ -146,32 +178,11 @@ func RedactPAIN001Bytes(raw []byte, w io.Writer, opts Options) error {
 			}
 
 		case xml.CharData:
-			txt := string(t)
-			trimmed := strings.TrimSpace(txt)
-			if trimmed == "" || len(stack) == 0 {
-				if err := enc.EncodeToken(t); err != nil {
-					return err
-				}
-				continue
-			}
-			cur := stack[len(stack)-1]
-			var masked string
-			if cur == "SplmtryData" || painInAncestor(stack, "SplmtryData") {
-				masked = painBoundedToken("EXT", trimmed, seed, 12)
-			} else {
-				var ok bool
-				masked, ok = maskPAIN001CharData(stack, trimmed, seed, opts.RedactRouting)
-				if !ok {
-					if unkMode != "mask" {
-						return fmt.Errorf("%w: unrecognized XML element <%s>", ErrUnknownRecord, cur)
-					}
-					masked = painBoundedToken("UNK", trimmed, seed, 12)
-				}
-			}
-			if err := enc.EncodeToken(xml.CharData([]byte(masked))); err != nil {
-				return err
-			}
+			charBuf.Write(t)
 		}
+	}
+	if err := flushCharData(); err != nil {
+		return err
 	}
 
 	if !hasDocument || !hasInitn {
@@ -196,7 +207,7 @@ func maskPAIN001CharData(stack []string, val, seed string, redactRouting bool) (
 		return iban.SyntheticIBAN(val, seed), true
 	case "BBAN", "UPIC", "DmstAcct", "PrtryAcct":
 		return painBoundedToken("ACCT", val, seed, 12), true
-	case "BIC", "BICFI", "AnyBIC":
+	case "BIC", "BICFI", "AnyBIC", "BICOrBEI":
 		if redactRouting {
 			return iban.SyntheticBIC(val, seed), true
 		}
@@ -221,11 +232,17 @@ func maskPAIN001CharData(stack []string, val, seed string, redactRouting bool) (
 	case "UETR":
 		return syntheticUUIDv4(val, seed), true
 	case "Nm":
-		if (parent == "FinInstnId" || painInAncestor(stack, "DbtrAgt") || painInAncestor(stack, "CdtrAgt") || painInAncestor(stack, "IntrmyAgt1")) && !redactRouting {
+		if parent == "CtctDtls" || painInAncestor(stack, "CtctDtls") {
+			return painBoundedToken("PARTY", val, seed, 12), true
+		}
+		if (parent == "FinInstnId" || painInAncestor(stack, "DbtrAgt") || painInAncestor(stack, "CdtrAgt") || painInAncestor(stack, "IntrmyAgt1") || painInAncestor(stack, "IntrmyAgt2") || painInAncestor(stack, "IntrmyAgt3")) && !redactRouting {
 			return val, true
 		}
 		return painBoundedToken("PARTY", val, seed, 12), true
 	case "Id":
+		if parent == "Prtry" && painInAncestor(stack, "AdrTp") {
+			return painExact4Alnum(val, seed), true
+		}
 		if parent == "Prxy" {
 			return painBoundedToken("PRXY", val, seed, 10), true
 		}
@@ -252,13 +269,26 @@ func maskPAIN001CharData(stack []string, val, seed string, redactRouting bool) (
 		return painBoundedToken("REF", val, seed, 12), true
 	case "Nb", "RefNb", "ChqNb", "CertId":
 		return painBoundedToken("REF", val, seed, 12), true
-	case "PhneNb", "MobNb", "FaxNb", "EmailAdr", "EmailPurp", "URLAdr", "JobTitl", "Rspnsblty":
+	case "PhneNb", "MobNb", "FaxNb":
+		return syntheticPhoneNumber(val, seed), true
+	case "EmailAdr", "EmailPurp", "URLAdr", "JobTitl", "Rspnsblty":
 		return painBoundedToken("CTC", val, seed, 10), true
+	case "RgnlClrZone":
+		return painBoundedToken("CLR", val, seed, 8), true
+	case "PrtLctn":
+		return painBoundedToken("LOC", val, seed, 8), true
+	case "Sgntr":
+		return painBoundedToken("SIG", val, seed, 8), true
+	case "FrmsCd":
+		return painBoundedToken("FRM", val, seed, 8), true
 	case "Issr":
 		return painBoundedToken("ISSR", val, seed, 8), true
 	case "Prtry":
 		if parent == "Authstn" {
 			return painBoundedToken("AUTH", val, seed, 10), true
+		}
+		if parent == "Rsn" || parent == "Purp" || parent == "SvcLvl" {
+			return painBoundedToken("PRTRY", val, seed, 10), true
 		}
 		if isAllowedPAINPrtryParent(parent) {
 			return val, true
@@ -279,7 +309,7 @@ func maskPAIN001CharData(stack []string, val, seed string, redactRouting bool) (
 
 func isAllowedPAINPrtryParent(parent string) bool {
 	switch parent {
-	case "CdOrPrtry", "SchmeNm", "SvcLvl", "LclInstrm", "CtgyPurp", "Purp", "Rsn", "Sts", "Tp", "SubTp", "ClrSysId", "ChanlTp":
+	case "CdOrPrtry", "SchmeNm", "LclInstrm", "CtgyPurp", "Sts", "Tp", "SubTp", "ClrSysId", "ChanlTp":
 		return true
 	default:
 		return false
@@ -295,15 +325,29 @@ func isAllowedPAINStructuralLeaf(leaf string) bool {
 	case "Ccy", "CcyOfTrf", "UnitCcy", "Ctry", "TaxtnCtry":
 		return true
 	case "CreDtTm", "ReqdExctnDt", "Dt", "DtTm", "FrDt", "ToDt", "IntrBkSttlmDt",
-		"TradDt", "DtOfSgntr", "RltdDt", "PoolgAdjstmntDt":
+		"TradDt", "DtOfSgntr", "RltdDt", "PoolgAdjstmntDt", "ChqMtrtyDt":
 		return true
 	case "PmtMtd", "BtchBookg", "ChrgBr", "InstrPrty", "SttlmPrty", "ClrChanl",
 		"CdtDbtInd", "AmdmntInd", "CpyDplctInd", "ChrgInclInd", "DbtCdtrRptgInd",
-		"Cd", "SeqTp", "Frqcy", "PtInTm", "NmPrfx", "PrefrdMtd", "ChqTp", "FrmsCd":
+		"Cd", "SeqTp", "Frqcy", "PtInTm", "NmPrfx", "PrefrdMtd", "ChqTp", "AdrTp":
 		return true
 	default:
 		return false
 	}
+}
+
+func syntheticPhoneNumber(val, seed string) string {
+	h := sha256.Sum256([]byte(seed + "\x00PHONE\x00" + val))
+	var digits [7]byte
+	for i := 0; i < 7; i++ {
+		digits[i] = byte('0' + int(h[i])%10)
+	}
+	return "+1-555-" + string(digits[:])
+}
+
+func painExact4Alnum(val, seed string) string {
+	h := sha256.Sum256([]byte(seed + "\x00EXACT4\x00" + val))
+	return strings.ToUpper(hex.EncodeToString(h[:2]))
 }
 
 func painInAncestor(stack []string, name string) bool {

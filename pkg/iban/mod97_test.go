@@ -38,18 +38,29 @@ func TestValidateAndSynthesizeIBAN(t *testing.T) {
 		t.Fatalf("unexpected registered length for ZZ")
 	}
 
-	// Unregistered country code with valid Mod-97 (18 chars)
+	// Unregistered country codes (e.g. ZZ, US) must be rejected; YE (30 chars) must be accepted.
 	chkZZ, err := iban.ComputeCheckDigits("ZZ", "00112233445566")
 	if err != nil {
 		t.Fatalf("ComputeCheckDigits ZZ: %v", err)
 	}
 	zzIBAN := "ZZ" + chkZZ + "00112233445566"
-	if !iban.IsValidIBAN(zzIBAN) {
-		t.Fatalf("expected valid unregistered-country IBAN %s", zzIBAN)
+	if iban.IsValidIBAN(zzIBAN) {
+		t.Fatalf("expected unregistered-country IBAN %s to be rejected", zzIBAN)
+	}
+	if iban.IsValidIBAN("US64SVBKUS6S3300958879") {
+		t.Fatalf("expected non-IBAN country US to be rejected")
+	}
+	chkYE, err := iban.ComputeCheckDigits("YE", "00001234567890123456789012")
+	if err != nil {
+		t.Fatalf("ComputeCheckDigits YE: %v", err)
+	}
+	yeIBAN := "YE" + chkYE + "00001234567890123456789012"
+	if !iban.IsValidIBAN(yeIBAN) {
+		t.Fatalf("expected valid YE 30-char IBAN %s", yeIBAN)
 	}
 	synZZ := iban.SyntheticIBAN(zzIBAN, "seed-1")
-	if !iban.IsValidIBAN(synZZ) || synZZ[:2] != "ZZ" || len(synZZ) != len(zzIBAN) {
-		t.Fatalf("unexpected synthetic ZZ IBAN %s", synZZ)
+	if !iban.IsValidIBAN(synZZ) || synZZ[:2] != "DE" {
+		t.Fatalf("expected DE fallback synthetic IBAN for unregistered country, got %s", synZZ)
 	}
 	// Fallback on non-IBAN input
 	if synFallback := iban.SyntheticIBAN("12345", "seed-1"); !iban.IsValidIBAN(synFallback) || synFallback[:2] != "DE" {

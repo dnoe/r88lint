@@ -84,7 +84,11 @@ func genValidBAI2(rng *rand.Rand, cfg bai2GenConfig) generatedBAI2 {
 			nSummaries := 1 + rng.IntN(3)
 			var sumChunks []string
 			for s := 0; s < nSummaries; s++ {
+				sc := sumCodes[s%len(sumCodes)]
 				amt := rng.Int64N(2_000_000) - 500_000
+				if sc == "100" && amt < 0 {
+					amt = -amt
+				}
 				acctSum += amt
 				amtStr := strconv.FormatInt(amt, 10)
 				if amt < 0 && rng.IntN(2) == 0 {
@@ -95,7 +99,7 @@ func genValidBAI2(rng *rand.Rand, cfg bai2GenConfig) generatedBAI2 {
 					cnt = fmt.Sprintf("%d", 1+rng.IntN(5))
 				}
 				sumChunks = append(sumChunks, fmt.Sprintf("%s,%s,%s,%s",
-					sumCodes[s%len(sumCodes)], amtStr, cnt, genBAI2SummaryFunds(rng)))
+					sc, amtStr, cnt, genBAI2SummaryFunds(rng)))
 			}
 
 			out.idx03Amt = append(out.idx03Amt, len(lines))
@@ -224,7 +228,7 @@ func genValidMT940(rng *rand.Rand, numStmts, maxTx int, swiftBlocks, crlf, bom b
 			sharedCcy = ccy
 			openAmt = rng.Int64N(2_000_000) - 500_000
 			if swiftBlocks && numStmts > 1 {
-				lines = append(lines, fmt.Sprintf(":28C:00001/%03d", s+1))
+				lines = append(lines, fmt.Sprintf(":28C:%05d/001", s+1))
 			}
 		}
 		openPol := "C"
@@ -234,7 +238,11 @@ func genValidMT940(rng *rand.Rand, numStmts, maxTx int, swiftBlocks, crlf, bom b
 			openMag = -openAmt
 		}
 		out.idxOpen = append(out.idxOpen, len(lines))
-		lines = append(lines, fmt.Sprintf(":%s:%s261207%s%s", openTag, openPol, ccy, formatMT940Signed(openMag, decs)))
+		openDate := "261207"
+		if inOpenChain {
+			openDate = "261208"
+		}
+		lines = append(lines, fmt.Sprintf(":%s:%s%s%s%s", openTag, openPol, openDate, ccy, formatMT940Signed(openMag, decs)))
 
 		running := openAmt
 		nTx := rng.IntN(maxTx + 1)

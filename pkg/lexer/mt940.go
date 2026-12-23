@@ -112,12 +112,8 @@ func TokenizeMT940Bytes(rawBytes []byte) (*MT940Stream, error) {
 		work := raw
 		isIndented := strings.HasPrefix(work, " ") || strings.HasPrefix(work, "\t")
 		if !isIndented {
-			if work == "-" || work == "-}" {
+			if work == "$" {
 				if curStmt != nil {
-					if curStmtTrailer.Len() > 0 {
-						curStmtTrailer.WriteByte('\n')
-					}
-					curStmtTrailer.WriteString(raw)
 					if flushStmt() {
 						lastTrailerIdx = len(stream.Statements) - 1
 						lastTrailer.Reset()
@@ -126,8 +122,40 @@ func TokenizeMT940Bytes(rawBytes []byte) (*MT940Stream, error) {
 				}
 				continue
 			}
+			if work == "-" || work == "-}" || work == "-}$" || work == "-$" {
+				trailerTok := strings.TrimSuffix(work, "$")
+				if curStmt != nil {
+					if curStmtTrailer.Len() > 0 {
+						curStmtTrailer.WriteByte('\n')
+					}
+					curStmtTrailer.WriteString(trailerTok)
+					if flushStmt() {
+						lastTrailerIdx = len(stream.Statements) - 1
+						lastTrailer.Reset()
+						lastTrailer.WriteString(stream.Statements[lastTrailerIdx].Trailer)
+					}
+				}
+				continue
+			}
+			if strings.HasPrefix(work, "-}$") && len(work) > 3 {
+				if curStmt != nil {
+					if curStmtTrailer.Len() > 0 {
+						curStmtTrailer.WriteByte('\n')
+					}
+					curStmtTrailer.WriteString("-}")
+					if flushStmt() {
+						lastTrailerIdx = len(stream.Statements) - 1
+						lastTrailer.Reset()
+						lastTrailer.WriteString(stream.Statements[lastTrailerIdx].Trailer)
+					}
+				}
+				work = strings.TrimSpace(work[3:])
+				if work == "" {
+					continue
+				}
+			}
 			if strings.HasPrefix(work, "-}{") {
-				rest := strings.TrimSpace(work[2:])
+				rest := strings.TrimSpace(strings.TrimSuffix(work[2:], "$"))
 				if strings.HasPrefix(rest, "{5:") {
 					end := consumeBalancedFINBlock(rest)
 					if end <= 0 {
@@ -145,7 +173,7 @@ func TokenizeMT940Bytes(rawBytes []byte) (*MT940Stream, error) {
 							lastTrailer.WriteString(stream.Statements[lastTrailerIdx].Trailer)
 						}
 					}
-					work = strings.TrimSpace(rest[end:])
+					work = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(rest[end:]), "$"))
 					if work == "" {
 						continue
 					}
@@ -168,16 +196,17 @@ func TokenizeMT940Bytes(rawBytes []byte) (*MT940Stream, error) {
 
 		// Standalone SWIFT block 5 trailer (e.g. "{5:{CHK:...}}") without starting a new block.
 		if !isIndented && strings.HasPrefix(work, "{5:") && !hasFINHeaderBlock(work) {
+			trimmedB5 := strings.TrimSuffix(work, "$")
 			if curStmt != nil {
 				if curStmtTrailer.Len() > 0 {
 					curStmtTrailer.WriteByte('\n')
 				}
-				curStmtTrailer.WriteString(work)
+				curStmtTrailer.WriteString(trimmedB5)
 			} else if lastTrailerIdx >= 0 {
 				if lastTrailer.Len() > 0 {
 					lastTrailer.WriteByte('\n')
 				}
-				lastTrailer.WriteString(work)
+				lastTrailer.WriteString(trimmedB5)
 			}
 			continue
 		}
@@ -297,7 +326,7 @@ func hasFINHeaderBlock(s string) bool {
 }
 
 var validMT940Tags = map[string]struct{}{
-	"20": {}, "21": {}, "25": {}, "25P": {}, "28C": {}, "34F": {}, "13D": {},
+	"20": {}, "21": {}, "25": {}, "25P": {}, "28": {}, "28C": {}, "34F": {}, "13D": {},
 	"60F": {}, "60M": {}, "61": {}, "62F": {}, "62M": {}, "64": {}, "65": {},
 	"86": {}, "90D": {}, "90C": {},
 }

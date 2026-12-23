@@ -347,8 +347,43 @@ func TestRedactPAIN001AllowlistProxyNarrativeAndSplmtryData(t *testing.T) {
 			t.Fatalf("RedactPAIN001 leaked XSD PII canary %q:\n%s", canary, red)
 		}
 	}
-	if !strings.Contains(red, "<Cd>CHQB</Cd>") || !strings.Contains(red, "<DbtCdtrRptgInd>BOTH</DbtCdtrRptgInd>") || !strings.Contains(red, "<Prtry>SEPA-INST</Prtry>") || strings.Contains(red, "TAX-AUTHORITY-SECRET") {
-		t.Fatalf("expected structural ISO codes preserved and Issr masked:\n%s", red)
+	if !strings.Contains(red, "<Cd>CHQB</Cd>") || !strings.Contains(red, "<DbtCdtrRptgInd>BOTH</DbtCdtrRptgInd>") || strings.Contains(red, "SEPA-INST") || !strings.Contains(red, "<Prtry>PRTRY_") || strings.Contains(red, "TAX-AUTHORITY-SECRET") {
+		t.Fatalf("expected structural ISO codes preserved and SvcLvl/Prtry + Issr masked:\n%s", red)
+	}
+
+	// Multi-xmlns JAXB root, non-xsi schemaLocation leak, comment-interleaved IBAN/UETR, PhneNb XSD pattern, BICOrBEI, AdrTp/Prtry/Id.
+	jaxb := `<?xml version="1.0" encoding="UTF-8"?>
+<p:Document xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:s="http://www.w3.org/2001/XMLSchema-instance" xmlns:p="urn:iso:std:iso:20022:tech:xsd:pain.001.001.09" s:schemaLocation="file:///etc/secret.xsd">
+  <p:CstmrCdtTrfInitn>
+    <p:GrpHdr><p:MsgId>M1</p:MsgId><p:CreDtTm>2026-12-17T10:00:00Z</p:CreDtTm><p:NbOfTxs>1</p:NbOfTxs><p:CtrlSum>10.00</p:CtrlSum><p:InitgPty><p:Nm>ACME</p:Nm><p:CtctDtls><p:Nm>JANE DOE</p:Nm><p:PhneNb>+1-212-555-0199</p:PhneNb></p:CtctDtls></p:InitgPty></p:GrpHdr>
+    <p:PmtInf>
+      <p:PmtInfId>P1</p:PmtInfId><p:PmtMtd>TRF</p:PmtMtd><p:ReqdExctnDt><p:Dt>2026-12-18</p:Dt></p:ReqdExctnDt>
+      <p:Dbtr><p:Nm>ACME</p:Nm><p:PstlAdr><p:AdrTp><p:Prtry><p:Id>HOME</p:Id></p:Prtry></p:AdrTp><p:Ctry>DE</p:Ctry></p:PstlAdr></p:Dbtr>
+      <p:DbtrAcct><p:Id><p:IBAN>DE893704<!--split-->00440532013000</p:IBAN></p:Id></p:DbtrAcct>
+      <p:DbtrAgt><p:FinInstnId><p:BICFI>COBADEFFXXX</p:BICFI></p:FinInstnId></p:DbtrAgt>
+      <p:CdtTrfTxInf>
+        <p:PmtId><p:EndToEndId>E1</p:EndToEndId><p:UETR>97ed4827-7b6f<!--split-->-4491-a06f-b548d5a7512d</p:UETR></p:PmtId>
+        <p:Amt><p:InstdAmt Ccy="EUR">10.00</p:InstdAmt></p:Amt>
+        <p:Cdtr><p:Nm>VENDOR</p:Nm></p:Cdtr>
+        <p:CdtrAcct><p:Id><p:IBAN>FR1420041010050500013M02606</p:IBAN></p:Id></p:CdtrAcct>
+      </p:CdtTrfTxInf>
+    </p:PmtInf>
+  </p:CstmrCdtTrfInitn>
+</p:Document>`
+	var outJaxb bytes.Buffer
+	if err := redact.RedactPAIN001(strings.NewReader(jaxb), &outJaxb, redact.Options{Seed: "jaxb"}); err != nil {
+		t.Fatalf("RedactPAIN001 JAXB failed: %v", err)
+	}
+	redJaxb := outJaxb.String()
+	if !strings.Contains(redJaxb, `xmlns="urn:iso:std:iso:20022:tech:xsd:pain.001.001.09"`) || strings.Contains(redJaxb, "schemaLocation") || strings.Contains(redJaxb, "JANE DOE") {
+		t.Fatalf("unexpected JAXB redaction output:\n%s", redJaxb)
+	}
+	if !strings.Contains(redJaxb, "<PhneNb>+1-555-") {
+		t.Fatalf("expected XSD-valid +1-555-... phone number:\n%s", redJaxb)
+	}
+	repJaxb, err := audit.AuditPAIN001(bytes.NewReader(outJaxb.Bytes()))
+	if err != nil || !repJaxb.Valid || !repJaxb.Reconciled {
+		t.Fatalf("re-audit JAXB redacted pain.001 failed: err=%v rep=%+v\n%s", err, repJaxb, redJaxb)
 	}
 	badPrtryParent := strings.Replace(rich, "<PmtMtd>TRF</PmtMtd>", "<PmtMtd>TRF</PmtMtd><CustomParent><Prtry>BAD-PRTRY-LEAK</Prtry></CustomParent>", 1)
 	if err := redact.RedactPAIN001(strings.NewReader(badPrtryParent), &bytes.Buffer{}, redact.Options{UnknownMode: "fail"}); !errors.Is(err, redact.ErrUnknownRecord) {

@@ -97,7 +97,7 @@ func ParseMT940Tag28C(val string) (stmtNum, seqNum int, hasSeq, ok bool) {
 }
 
 // ResolveMT940StatementCurrency pre-resolves the statement ISO currency and decimal precision
-// from :60F:/:60M: (or fallback :62F:/:62M:) before parsing any :61: lines.
+// from :60F:/:60M: (or fallback :62F:/:62M:, or MT942 :34F:) before parsing any :61: lines.
 func ResolveMT940StatementCurrency(stmt lexer.MT940Statement) (currency string, decimals int, ok bool) {
 	for _, tag := range stmt.Tags {
 		if tag.Tag == "60F" || tag.Tag == "60M" {
@@ -110,6 +110,17 @@ func ResolveMT940StatementCurrency(stmt lexer.MT940Statement) (currency string, 
 		if tag.Tag == "62F" || tag.Tag == "62M" {
 			if b, err := ParseMT940Balance(tag.Tag, tag.Value); err == nil {
 				return b.Currency, baicodes.CurrencyDecimals(b.Currency), true
+			}
+		}
+	}
+	for _, tag := range stmt.Tags {
+		if tag.Tag == "34F" {
+			s := strings.TrimSpace(tag.Value)
+			if len(s) >= 3 && !strings.ContainsAny(s, "\r\n") {
+				ccy := strings.ToUpper(s[:3])
+				if isAllUpperLetters(ccy) {
+					return ccy, baicodes.CurrencyDecimals(ccy), true
+				}
 			}
 		}
 	}
@@ -176,7 +187,8 @@ func AuditMT940Stream(stream *lexer.MT940Stream) *Report {
 		rep.RecordCount += len(stmt.Tags)
 
 		// SWIFT Block 2 validation (e.g. reject {2:I942...} MT942 interim reports cleanly).
-		if msgType := ParseMT940Block2MessageType(stmt.Header); msgType != "" && msgType != "940" && msgType != "950" {
+		msgType := ParseMT940Block2MessageType(stmt.Header)
+		if msgType != "" && msgType != "940" && msgType != "950" {
 			rep.Errors = append(rep.Errors, Issue{
 				Severity: SeverityError,
 				Code:     "MT940_UNSUPPORTED_MESSAGE_TYPE",
@@ -184,23 +196,26 @@ func AuditMT940Stream(stream *lexer.MT940Stream) *Report {
 				Message:  fmt.Sprintf("statement #%d unsupported SWIFT message type MT%s (expected MT940/MT950)", stmt.Index, msgType),
 			})
 		}
+		isMT950 := msgType == "950"
 
-		// Pre-resolve statement currency from :60a:/:62a: before scanning :61: lines.
+		// Pre-resolve statement currency from :60a:/:62a:/:34F: before scanning :61: lines.
 		currency, decs, hasResolvedCcy := ResolveMT940StatementCurrency(stmt)
 
 		var (
-			has20, has25   bool
-			acctID         string
-			has28C         bool
-			stmtNum28C     int
-			seqNum28C      int
-			hasSeq28C      bool
-			openBal        *MT940Balance
-			closeBal       *MT940Balance
-			closeLine      int
-			txNet          int64
-			stmtTxCount    int
-			stmtHasParseEr bool
+			has20, has21, has25 bool
+			has64               bool
+			acctID              string
+			has28C              bool
+			stmtNum28C          int
+			seqNum28C           int
+			hasSeq28C           bool
+			openBal             *MT940Balance
+			closeBal            *MT940Balance
+			closeLine           int
+			txNet               int64
+			stmtTxCount         int
+			stmtHasParseEr      bool
+			seenStmt86          bool
 
 			openCount  int
 			closeCount int
@@ -215,10 +230,53 @@ func AuditMT940Stream(stream *lexer.MT940Stream) *Report {
 		for idx, tag := range stmt.Tags {
 			prevTag := lastTag
 			lastTag = tag.Tag
+			if isMT950 && (tag.Tag == "86" || tag.Tag == "65" || tag.Tag == "21" || tag.Tag == "25P") {
+				stmtHasParseEr = true
+				rep.Errors = append(rep.Errors, Issue{
+					Severity: SeverityError,
+					Code:     "MT950_FORBIDDEN_TAG",
+					Line:     tag.LineNum,
+					Record:   tag.Tag,
+					Message:  fmt.Sprintf("statement #%d tag :%s: is forbidden in SWIFT MT950", stmt.Index, tag.Tag),
+				})
+				continue
+			}
 			switch tag.Tag {
 			case "20":
+				if has20 {
+					stmtHasParseEr = true
+					rep.Errors = append(rep.Errors, Issue{
+						Severity: SeverityError,
+						Code:     "MT940_DUPLICATE_TAG",
+						Line:     tag.LineNum,
+						Record:   "20",
+						Message:  fmt.Sprintf("statement #%d duplicate singleton tag :20:", stmt.Index),
+					})
+				}
 				has20 = true
+			case "21":
+				if has21 {
+					stmtHasParseEr = true
+					rep.Errors = append(rep.Errors, Issue{
+						Severity: SeverityError,
+						Code:     "MT940_DUPLICATE_TAG",
+						Line:     tag.LineNum,
+						Record:   "21",
+						Message:  fmt.Sprintf("statement #%d duplicate singleton tag :21:", stmt.Index),
+					})
+				}
+				has21 = true
 			case "25", "25P":
+				if has25 {
+					stmtHasParseEr = true
+					rep.Errors = append(rep.Errors, Issue{
+						Severity: SeverityError,
+						Code:     "MT940_DUPLICATE_TAG",
+						Line:     tag.LineNum,
+						Record:   tag.Tag,
+						Message:  fmt.Sprintf("statement #%d duplicate singleton tag :%s:", stmt.Index, tag.Tag),
+					})
+				}
 				has25 = true
 				if acctID == "" {
 					if tag.Tag == "25P" {
@@ -227,7 +285,18 @@ func AuditMT940Stream(stream *lexer.MT940Stream) *Report {
 						acctID = strings.TrimSpace(tag.Value)
 					}
 				}
-			case "28C":
+			case "28", "28C":
+				if has28C {
+					stmtHasParseEr = true
+					rep.Errors = append(rep.Errors, Issue{
+						Severity: SeverityError,
+						Code:     "MT940_DUPLICATE_TAG",
+						Line:     tag.LineNum,
+						Record:   tag.Tag,
+						Message:  fmt.Sprintf("statement #%d duplicate singleton tag :%s:", stmt.Index, tag.Tag),
+					})
+					continue
+				}
 				if sn, pn, hs, ok := ParseMT940Tag28C(tag.Value); ok {
 					has28C = true
 					stmtNum28C = sn
@@ -239,8 +308,8 @@ func AuditMT940Stream(stream *lexer.MT940Stream) *Report {
 						Severity: SeverityError,
 						Code:     "MT940_INVALID_28C",
 						Line:     tag.LineNum,
-						Record:   "28C",
-						Message:  fmt.Sprintf("statement #%d invalid :28C: sequence number", stmt.Index),
+						Record:   tag.Tag,
+						Message:  fmt.Sprintf("statement #%d invalid :%s: sequence number", stmt.Index, tag.Tag),
 					})
 				}
 			case "60F", "60M":
@@ -338,14 +407,28 @@ func AuditMT940Stream(stream *lexer.MT940Stream) *Report {
 						Record:   "86",
 						Message:  fmt.Sprintf("statement #%d duplicate consecutive :86: tag", stmt.Index),
 					})
-				} else if prevTag != "61" {
+				} else if prevTag == "61" {
+					// Transaction-level :86: immediately following :61:.
+				} else if closeCount > 0 && !seenStmt86 && (prevTag == "62F" || prevTag == "62M" || prevTag == "64" || prevTag == "65") {
+					// Official SWIFT MT940 optional statement-level trailer :86: after :62a:/:64:/:65:.
+					seenStmt86 = true
+				} else if seenStmt86 {
+					stmtHasParseEr = true
+					rep.Errors = append(rep.Errors, Issue{
+						Severity: SeverityError,
+						Code:     "MT940_DUPLICATE_86",
+						Line:     tag.LineNum,
+						Record:   "86",
+						Message:  fmt.Sprintf("statement #%d duplicate statement-level trailer :86: tag", stmt.Index),
+					})
+				} else {
 					stmtHasParseEr = true
 					rep.Errors = append(rep.Errors, Issue{
 						Severity: SeverityError,
 						Code:     "MT940_MISPLACED_86",
 						Line:     tag.LineNum,
 						Record:   "86",
-						Message:  fmt.Sprintf("statement #%d misplaced :86: tag without immediately preceding :61:", stmt.Index),
+						Message:  fmt.Sprintf("statement #%d misplaced :86: tag without immediately preceding :61: or closing balance", stmt.Index),
 					})
 				}
 			case "62F", "62M":
@@ -379,6 +462,20 @@ func AuditMT940Stream(stream *lexer.MT940Stream) *Report {
 					closeLine = tag.LineNum
 				}
 			case "64", "65":
+				if tag.Tag == "64" {
+					if has64 {
+						stmtHasParseEr = true
+						rep.Errors = append(rep.Errors, Issue{
+							Severity: SeverityError,
+							Code:     "MT940_DUPLICATE_TAG",
+							Line:     tag.LineNum,
+							Record:   "64",
+							Message:  fmt.Sprintf("statement #%d duplicate singleton tag :64:", stmt.Index),
+						})
+						continue
+					}
+					has64 = true
+				}
 				b, err := ParseMT940Balance(tag.Tag, tag.Value)
 				if err != nil {
 					stmtHasParseEr = true
@@ -399,7 +496,7 @@ func AuditMT940Stream(stream *lexer.MT940Stream) *Report {
 						Message:  fmt.Sprintf("statement #%d currency mismatch on :%s:", stmt.Index, tag.Tag),
 					})
 				}
-			case "21", "13D", "34F", "90D", "90C":
+			case "13D", "34F", "90D", "90C":
 				// Recognized Category-9 MT940/MT942 auxiliary tags.
 			default:
 				stmtHasParseEr = true
@@ -461,10 +558,29 @@ func AuditMT940Stream(stream *lexer.MT940Stream) *Report {
 			})
 		}
 
-		// Multi-page continuity check (:62M: -> :60M: + :28C: sequence continuity per account).
+		if !has28C {
+			rep.Warnings = append(rep.Warnings, Issue{
+				Severity: SeverityWarning,
+				Code:     "MT940_MISSING_28C",
+				Line:     stmt.StartRaw,
+				Record:   "28C",
+				Message:  fmt.Sprintf("statement #%d missing :28C:/:28: statement/sequence number", stmt.Index),
+			})
+		}
+
+		// Multi-page continuity check (:62M: -> :60M: + :28C: sequence continuity per account+currency).
+		chainCcy := currency
+		if openBal != nil && openBal.Currency != "" {
+			chainCcy = openBal.Currency
+		} else if closeBal != nil && closeBal.Currency != "" {
+			chainCcy = closeBal.Currency
+		}
 		chainKey := acctID
 		if chainKey == "" {
 			chainKey = "_anon"
+		}
+		if chainCcy != "" {
+			chainKey += "|" + chainCcy
 		}
 		if openBal != nil {
 			if openBal.Tag == "60M" {
@@ -479,7 +595,7 @@ func AuditMT940Stream(stream *lexer.MT940Stream) *Report {
 					})
 				} else {
 					delete(openChains, chainKey)
-					if prev.closeBal.Currency != openBal.Currency || prev.closeBal.AmountMinor != openBal.AmountMinor {
+					if prev.closeBal.Currency != openBal.Currency || prev.closeBal.AmountMinor != openBal.AmountMinor || prev.closeBal.Date != openBal.Date || prev.closeBal.Polarity != openBal.Polarity {
 						rep.Errors = append(rep.Errors, Issue{
 							Severity: SeverityError,
 							Code:     "MT940_MULTIPAGE_CONTINUITY_ERROR",
@@ -498,6 +614,15 @@ func AuditMT940Stream(stream *lexer.MT940Stream) *Report {
 					}
 				}
 			} else if openBal.Tag == "60F" {
+				if has28C && hasSeq28C && seqNum28C > 1 {
+					rep.Errors = append(rep.Errors, Issue{
+						Severity: SeverityError,
+						Code:     "MT940_MULTIPAGE_CONTINUITY_ERROR",
+						Line:     stmt.StartRaw,
+						Record:   "60F",
+						Message:  fmt.Sprintf("statement #%d opens with :60F: but :28C: sequence number is %d (expected 1)", stmt.Index, seqNum28C),
+					})
+				}
 				if prev, hasPrev := openChains[chainKey]; hasPrev {
 					rep.Errors = append(rep.Errors, Issue{
 						Severity: SeverityError,
@@ -692,7 +817,7 @@ func ParseMT940Tx61(lineNum int, val string, decimals int) (*MT940Tx61, error) {
 
 	var pol string
 	switch {
-	case pos+2 <= len(line) && (line[pos:pos+2] == "RC" || line[pos:pos+2] == "RD"):
+	case pos+2 <= len(line) && (line[pos:pos+2] == "RC" || line[pos:pos+2] == "RD" || line[pos:pos+2] == "EC" || line[pos:pos+2] == "ED"):
 		pol = line[pos : pos+2]
 		pos += 2
 	case pos < len(line) && (line[pos] == 'C' || line[pos] == 'D'):
@@ -724,8 +849,8 @@ func ParseMT940Tx61(lineNum int, val string, decimals int) (*MT940Tx61, error) {
 		return nil, err
 	}
 	// amtStr contains only unsigned digits/comma, so 0 <= minor <= math.MaxInt64
-	// and negating for D/RC cannot overflow.
-	if pol == "D" || pol == "RC" {
+	// and negating for D/RC/ED cannot overflow.
+	if pol == "D" || pol == "RC" || pol == "ED" {
 		minor = -minor
 	}
 
@@ -800,9 +925,9 @@ func isValidMT940EntryDate(valDateYYMMDD, entryMMDD string) bool {
 	entryMonth := int(entryMMDD[0]-'0')*10 + int(entryMMDD[1]-'0')
 	entryDay := int(entryMMDD[2]-'0')*10 + int(entryMMDD[3]-'0')
 	entryYear := valYear
-	if valMonth == 12 && entryMonth == 1 {
+	if valMonth-entryMonth > 6 {
 		entryYear++
-	} else if valMonth == 1 && entryMonth == 12 {
+	} else if entryMonth-valMonth > 6 {
 		entryYear--
 	}
 	dim := baicodes.DaysInMonth(entryYear, entryMonth)

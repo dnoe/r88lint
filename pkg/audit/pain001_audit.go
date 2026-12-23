@@ -61,12 +61,18 @@ type painPmtInf struct {
 	Dbtr        painParty    `xml:"Dbtr"`
 	DbtrAcct    painAcct     `xml:"DbtrAcct"`
 	DbtrAgt     painAgent    `xml:"DbtrAgt"`
+	UltmtDbtr   painParty    `xml:"UltmtDbtr"`
 	ChrgBr      string       `xml:"ChrgBr"`
 	CdtTrfTxInf []painTxInfo `xml:"CdtTrfTxInf"`
 }
 
 type painParty struct {
 	Nm string `xml:"Nm"`
+	Id struct {
+		OrgId struct {
+			LEI string `xml:"LEI"`
+		} `xml:"OrgId"`
+	} `xml:"Id"`
 }
 
 type painAcct struct {
@@ -83,10 +89,20 @@ type painAgent struct {
 	FinInstnId struct {
 		BICFI       string `xml:"BICFI"`
 		BIC         string `xml:"BIC"`
+		LEI         string `xml:"LEI"`
+		Nm          string `xml:"Nm"`
 		ClrSysMmbId struct {
 			MmbId string `xml:"MmbId"`
 		} `xml:"ClrSysMmbId"`
+		Othr struct {
+			Id string `xml:"Id"`
+		} `xml:"Othr"`
 	} `xml:"FinInstnId"`
+}
+
+type painAmount struct {
+	Ccy   string `xml:"Ccy,attr"`
+	Value string `xml:",chardata"`
 }
 
 type painTxInfo struct {
@@ -96,22 +112,21 @@ type painTxInfo struct {
 		UETR       string `xml:"UETR"`
 	} `xml:"PmtId"`
 	Amt struct {
-		InstdAmt struct {
-			Ccy   string `xml:"Ccy,attr"`
-			Value string `xml:",chardata"`
-		} `xml:"InstdAmt"`
-		EqvtAmt *struct {
-			Amt struct {
-				Ccy   string `xml:"Ccy,attr"`
-				Value string `xml:",chardata"`
-			} `xml:"Amt"`
-			CcyOfTrf string `xml:"CcyOfTrf"`
+		InstdAmt []painAmount `xml:"InstdAmt"`
+		EqvtAmt  *struct {
+			Amt      painAmount `xml:"Amt"`
+			CcyOfTrf string     `xml:"CcyOfTrf"`
 		} `xml:"EqvtAmt"`
 	} `xml:"Amt"`
-	ChrgBr   string    `xml:"ChrgBr"`
-	CdtrAgt  painAgent `xml:"CdtrAgt"`
-	Cdtr     painParty `xml:"Cdtr"`
-	CdtrAcct painAcct  `xml:"CdtrAcct"`
+	ChrgBr     string    `xml:"ChrgBr"`
+	UltmtDbtr  painParty `xml:"UltmtDbtr"`
+	IntrmyAgt1 painAgent `xml:"IntrmyAgt1"`
+	IntrmyAgt2 painAgent `xml:"IntrmyAgt2"`
+	IntrmyAgt3 painAgent `xml:"IntrmyAgt3"`
+	CdtrAgt    painAgent `xml:"CdtrAgt"`
+	Cdtr       painParty `xml:"Cdtr"`
+	CdtrAcct   painAcct  `xml:"CdtrAcct"`
+	UltmtCdtr  painParty `xml:"UltmtCdtr"`
 }
 
 // AuditPAIN001 streams and verifies an ISO 20022 pain.001.001.* CustomerCreditTransferInitiation
@@ -130,7 +145,11 @@ func AuditPAIN001(r io.Reader) (*Report, error) {
 		if errors.Is(err, ErrXMLSecurity) {
 			return nil, err
 		}
-		return nil, fmt.Errorf("decode pain.001 xml: %w", err)
+		var synErr *xml.SyntaxError
+		if errors.As(err, &synErr) {
+			return nil, fmt.Errorf("decode pain.001 xml: syntax error at line %d", synErr.Line)
+		}
+		return nil, fmt.Errorf("decode pain.001 xml: malformed XML")
 	}
 	if *limitErr != nil {
 		return nil, *limitErr
@@ -146,7 +165,7 @@ func AuditPAIN001(r io.Reader) (*Report, error) {
 		return nil, fmt.Errorf("unsupported pain.001 schema version %q", verStr)
 	}
 	verNum, _ := strconv.Atoi(verStr)
-	if verNum < 2 || verNum > 12 {
+	if verNum < 2 || verNum > 13 {
 		return nil, fmt.Errorf("unsupported pain.001 schema version %q", verStr)
 	}
 	usesBICFI := verNum >= 6
@@ -175,8 +194,11 @@ func AuditPAIN001(r io.Reader) (*Report, error) {
 	if msgID == "" || utf8.RuneCountInString(msgID) > 35 {
 		addErr("PAIN001_INVALID_MSGID", "GrpHdr", "GrpHdr/MsgId must be 1..35 characters")
 	}
-	if strings.TrimSpace(hdr.CreDtTm) == "" {
+	creDtTm := strings.TrimSpace(hdr.CreDtTm)
+	if creDtTm == "" {
 		addErr("PAIN001_MISSING_CREDTTM", "GrpHdr", "GrpHdr/CreDtTm is required")
+	} else if !isStrictISODateTime(creDtTm) {
+		addErr("PAIN001_INVALID_CREDTTM", "GrpHdr", "GrpHdr/CreDtTm must be a valid ISO 8601 date-time")
 	}
 	if strings.TrimSpace(hdr.InitgPty.Nm) == "" {
 		rep.Warnings = append(rep.Warnings, Issue{
@@ -187,6 +209,7 @@ func AuditPAIN001(r io.Reader) (*Report, error) {
 			Message:  "GrpHdr/InitgPty/Nm is empty",
 		})
 	}
+	validatePAINPartyLEI(hdr.InitgPty, "GrpHdr/InitgPty", addErr)
 
 	hdrNbOfTxs, hdrNbErr := parseStrictUint(hdr.NbOfTxs)
 	if hdrNbErr != nil {
@@ -217,19 +240,41 @@ func AuditPAIN001(r io.Reader) (*Report, error) {
 		if mtd != "TRF" && mtd != "TRA" && mtd != "CHK" {
 			addErr("PAIN001_INVALID_PMTMTD", "PmtInf", fmt.Sprintf("batch #%d PmtMtd must be TRF, TRA, or CHK", bNum))
 		}
-		execDate := firstNonEmpty(pmt.ReqdExctnDt.Dt, pmt.ReqdExctnDt.DtTm, pmt.ReqdExctnDt.Raw)
-		if !isValidISODatePrefix(execDate) {
-			addErr("PAIN001_INVALID_EXECUTION_DATE", "PmtInf", fmt.Sprintf("batch #%d ReqdExctnDt is missing or invalid ISO date", bNum))
+		if bb := strings.TrimSpace(pmt.BtchBookg); bb != "" && bb != "true" && bb != "false" && bb != "1" && bb != "0" {
+			addErr("PAIN001_INVALID_BTCHBOOKG", "PmtInf", fmt.Sprintf("batch #%d BtchBookg must be boolean (true/false/1/0)", bNum))
 		}
-		if usesExecDateChoice && strings.TrimSpace(pmt.ReqdExctnDt.Dt) == "" && strings.TrimSpace(pmt.ReqdExctnDt.DtTm) == "" {
+		if cb := strings.TrimSpace(pmt.ChrgBr); cb != "" && !isValidChrgBr(cb) {
+			addErr("PAIN001_INVALID_CHRGBR", "PmtInf", fmt.Sprintf("batch #%d ChrgBr must be DEBT, CRED, SHAR, or SLEV", bNum))
+		}
+		dtStr := strings.TrimSpace(pmt.ReqdExctnDt.Dt)
+		dtTmStr := strings.TrimSpace(pmt.ReqdExctnDt.DtTm)
+		rawDtStr := strings.TrimSpace(pmt.ReqdExctnDt.Raw)
+		if dtStr != "" && dtTmStr != "" {
+			addErr("PAIN001_AMBIGUOUS_EXECUTION_DATE", "PmtInf", fmt.Sprintf("batch #%d ReqdExctnDt must contain either <Dt> or <DtTm>, not both", bNum))
+		} else if dtStr != "" {
+			if !isStrictISODate(dtStr) {
+				addErr("PAIN001_INVALID_EXECUTION_DATE", "PmtInf", fmt.Sprintf("batch #%d ReqdExctnDt/Dt must be a strict YYYY-MM-DD date", bNum))
+			}
+		} else if dtTmStr != "" {
+			if !isStrictISODateTime(dtTmStr) {
+				addErr("PAIN001_INVALID_EXECUTION_DATE", "PmtInf", fmt.Sprintf("batch #%d ReqdExctnDt/DtTm must be a strict ISO 8601 date-time", bNum))
+			}
+		} else if usesExecDateChoice {
 			addErr("PAIN001_V09_EXECUTION_DATE_CHOICE", "PmtInf", fmt.Sprintf("batch #%d pain.001.001.%02d+ ReqdExctnDt requires child <Dt> or <DtTm>", bNum, verNum))
+			if !isStrictISODate(rawDtStr) {
+				addErr("PAIN001_INVALID_EXECUTION_DATE", "PmtInf", fmt.Sprintf("batch #%d ReqdExctnDt is missing or invalid YYYY-MM-DD date", bNum))
+			}
+		} else if !isStrictISODate(rawDtStr) {
+			addErr("PAIN001_INVALID_EXECUTION_DATE", "PmtInf", fmt.Sprintf("batch #%d ReqdExctnDt is missing or invalid YYYY-MM-DD date", bNum))
 		}
 
 		if strings.TrimSpace(pmt.Dbtr.Nm) == "" {
 			addErr("PAIN001_MISSING_DEBTOR_NAME", "Dbtr", fmt.Sprintf("batch #%d Dbtr/Nm is required", bNum))
 		}
+		validatePAINPartyLEI(pmt.Dbtr, fmt.Sprintf("batch #%d Dbtr", bNum), addErr)
+		validatePAINPartyLEI(pmt.UltmtDbtr, fmt.Sprintf("batch #%d UltmtDbtr", bNum), addErr)
 		validatePAINAccount(pmt.DbtrAcct, fmt.Sprintf("batch #%d DbtrAcct", bNum), addErr)
-		validatePAINAgent(pmt.DbtrAgt, usesBICFI, verNum, fmt.Sprintf("batch #%d DbtrAgt", bNum), addErr)
+		validatePAINAgent(pmt.DbtrAgt, true, usesBICFI, verNum, fmt.Sprintf("batch #%d DbtrAgt", bNum), addErr)
 
 		if len(pmt.CdtTrfTxInf) == 0 {
 			addErr("PAIN001_EMPTY_BATCH", "PmtInf", fmt.Sprintf("batch #%d contains zero CdtTrfTxInf transactions", bNum))
@@ -261,14 +306,25 @@ func AuditPAIN001(r io.Reader) (*Report, error) {
 				addErr("PAIN001_INVALID_UETR", "CdtTrfTxInf", fmt.Sprintf("batch #%d tx #%d UETR is not a valid RFC 4122 lowercase UUIDv4", bNum, tNum))
 			}
 
-			hasInstd := strings.TrimSpace(tx.Amt.InstdAmt.Ccy) != "" || strings.TrimSpace(tx.Amt.InstdAmt.Value) != ""
+			if cb := strings.TrimSpace(tx.ChrgBr); cb != "" && !isValidChrgBr(cb) {
+				addErr("PAIN001_INVALID_CHRGBR", "CdtTrfTxInf", fmt.Sprintf("batch #%d tx #%d ChrgBr must be DEBT, CRED, SHAR, or SLEV", bNum, tNum))
+			}
+
+			if len(tx.Amt.InstdAmt) > 1 {
+				addErr("PAIN001_DUPLICATE_AMOUNT", "Amt", fmt.Sprintf("batch #%d tx #%d duplicate InstdAmt elements", bNum, tNum))
+			}
+			var firstInstd painAmount
+			if len(tx.Amt.InstdAmt) > 0 {
+				firstInstd = tx.Amt.InstdAmt[0]
+			}
+			hasInstd := len(tx.Amt.InstdAmt) > 0 && (strings.TrimSpace(firstInstd.Ccy) != "" || strings.TrimSpace(firstInstd.Value) != "")
 			hasEqvt := tx.Amt.EqvtAmt != nil && (strings.TrimSpace(tx.Amt.EqvtAmt.Amt.Ccy) != "" || strings.TrimSpace(tx.Amt.EqvtAmt.Amt.Value) != "" || strings.TrimSpace(tx.Amt.EqvtAmt.CcyOfTrf) != "")
 			var ccy, amtVal string
 			amtElemName := "InstdAmt"
 			if hasInstd && hasEqvt {
 				addErr("PAIN001_AMBIGUOUS_AMOUNT", "Amt", fmt.Sprintf("batch #%d tx #%d Amt must contain either InstdAmt or EqvtAmt, not both", bNum, tNum))
-				ccy = strings.ToUpper(strings.TrimSpace(tx.Amt.InstdAmt.Ccy))
-				amtVal = strings.TrimSpace(tx.Amt.InstdAmt.Value)
+				ccy = strings.ToUpper(strings.TrimSpace(firstInstd.Ccy))
+				amtVal = strings.TrimSpace(firstInstd.Value)
 			} else if hasEqvt {
 				amtElemName = "EqvtAmt"
 				ccy = strings.ToUpper(strings.TrimSpace(tx.Amt.EqvtAmt.Amt.Ccy))
@@ -278,8 +334,8 @@ func AuditPAIN001(r io.Reader) (*Report, error) {
 					addErr("PAIN001_INVALID_CURRENCY", "EqvtAmt", fmt.Sprintf("batch #%d tx #%d EqvtAmt/CcyOfTrf missing valid 3-letter currency", bNum, tNum))
 				}
 			} else {
-				ccy = strings.ToUpper(strings.TrimSpace(tx.Amt.InstdAmt.Ccy))
-				amtVal = strings.TrimSpace(tx.Amt.InstdAmt.Value)
+				ccy = strings.ToUpper(strings.TrimSpace(firstInstd.Ccy))
+				amtVal = strings.TrimSpace(firstInstd.Value)
 			}
 
 			if !isAllUpperLetters(ccy) || len(ccy) != 3 {
@@ -337,12 +393,18 @@ func AuditPAIN001(r io.Reader) (*Report, error) {
 			if strings.TrimSpace(tx.Cdtr.Nm) == "" {
 				addErr("PAIN001_MISSING_CREDITOR_NAME", "Cdtr", fmt.Sprintf("batch #%d tx #%d Cdtr/Nm is required", bNum, tNum))
 			}
+			validatePAINPartyLEI(tx.UltmtDbtr, fmt.Sprintf("batch #%d tx #%d UltmtDbtr", bNum, tNum), addErr)
+			validatePAINPartyLEI(tx.Cdtr, fmt.Sprintf("batch #%d tx #%d Cdtr", bNum, tNum), addErr)
+			validatePAINPartyLEI(tx.UltmtCdtr, fmt.Sprintf("batch #%d tx #%d UltmtCdtr", bNum, tNum), addErr)
 			cdtrIBAN := strings.TrimSpace(tx.CdtrAcct.Id.IBAN)
 			cdtrOthr := strings.TrimSpace(tx.CdtrAcct.Id.Othr.Id)
 			if mtd != "CHK" || cdtrIBAN != "" || cdtrOthr != "" {
 				validatePAINAccount(tx.CdtrAcct, fmt.Sprintf("batch #%d tx #%d CdtrAcct", bNum, tNum), addErr)
 			}
-			validatePAINAgent(tx.CdtrAgt, usesBICFI, verNum, fmt.Sprintf("batch #%d tx #%d CdtrAgt", bNum, tNum), addErr)
+			validatePAINAgent(tx.IntrmyAgt1, false, usesBICFI, verNum, fmt.Sprintf("batch #%d tx #%d IntrmyAgt1", bNum, tNum), addErr)
+			validatePAINAgent(tx.IntrmyAgt2, false, usesBICFI, verNum, fmt.Sprintf("batch #%d tx #%d IntrmyAgt2", bNum, tNum), addErr)
+			validatePAINAgent(tx.IntrmyAgt3, false, usesBICFI, verNum, fmt.Sprintf("batch #%d tx #%d IntrmyAgt3", bNum, tNum), addErr)
+			validatePAINAgent(tx.CdtrAgt, false, usesBICFI, verNum, fmt.Sprintf("batch #%d tx #%d CdtrAgt", bNum, tNum), addErr)
 		}
 
 		// Optional PmtInf-level NbOfTxs and CtrlSum reconciliation.
@@ -473,19 +535,41 @@ func validatePAINAccount(acct painAcct, label string, addErr func(code, rec, msg
 		addErr("PAIN001_MISSING_ACCOUNT_ID", "Acct", label+" requires <IBAN> or <Othr><Id>")
 		return
 	}
+	if ib != "" && othr != "" {
+		addErr("PAIN001_AMBIGUOUS_ACCOUNT_ID", "Acct", label+" must contain either <IBAN> or <Othr><Id>, not both")
+	}
 	if ib != "" {
 		if err := iban.ValidateIBAN(ib); err != nil {
 			addErr("PAIN001_INVALID_IBAN", "IBAN", label+" invalid IBAN ("+err.Error()+")")
 		}
+	}
+	if othr != "" && utf8.RuneCountInString(othr) > 34 {
+		addErr("PAIN001_INVALID_ACCOUNT_ID", "Acct", label+" <Othr><Id> exceeds Max34Text limit")
 	}
 	if ccy := strings.TrimSpace(acct.Ccy); ccy != "" && (!isAllUpperLetters(ccy) || len(ccy) != 3) {
 		addErr("PAIN001_INVALID_ACCOUNT_CURRENCY", "Acct", label+" invalid 3-letter Ccy")
 	}
 }
 
-func validatePAINAgent(agt painAgent, usesBICFI bool, verNum int, label string, addErr func(code, rec, msg string)) {
+func validatePAINPartyLEI(pty painParty, label string, addErr func(code, rec, msg string)) {
+	if lei := strings.TrimSpace(pty.Id.OrgId.LEI); lei != "" {
+		if err := iban.ValidateLEI(lei); err != nil {
+			addErr("PAIN001_INVALID_LEI", "LEI", label+" invalid ISO 17442 LEI")
+		}
+	}
+}
+
+func validatePAINAgent(agt painAgent, required, usesBICFI bool, verNum int, label string, addErr func(code, rec, msg string)) {
 	bicfi := strings.TrimSpace(agt.FinInstnId.BICFI)
 	bic := strings.TrimSpace(agt.FinInstnId.BIC)
+	lei := strings.TrimSpace(agt.FinInstnId.LEI)
+	mmb := strings.TrimSpace(agt.FinInstnId.ClrSysMmbId.MmbId)
+	nm := strings.TrimSpace(agt.FinInstnId.Nm)
+	othr := strings.TrimSpace(agt.FinInstnId.Othr.Id)
+	if required && bicfi == "" && bic == "" && lei == "" && mmb == "" && nm == "" && othr == "" {
+		addErr("PAIN001_MISSING_DEBTOR_AGENT", "DbtrAgt", label+" is required (FinInstnId is empty)")
+		return
+	}
 	if !usesBICFI && bicfi != "" {
 		addErr("PAIN001_VERSION_ELEMENT_MISMATCH", "FinInstnId", fmt.Sprintf("%s uses <BICFI> inside pain.001.001.%02d (expected <BIC>)", label, verNum))
 	}
@@ -494,8 +578,19 @@ func validatePAINAgent(agt painAgent, usesBICFI bool, verNum int, label string, 
 	}
 	chosen := firstNonEmpty(bicfi, bic)
 	if chosen != "" {
-		if err := iban.ValidateBIC(chosen); err != nil {
+		var err error
+		if verNum <= 7 {
+			err = iban.ValidateBIC2008(chosen)
+		} else {
+			err = iban.ValidateBIC(chosen)
+		}
+		if err != nil {
 			addErr("PAIN001_INVALID_BIC", "FinInstnId", label+" invalid ISO 9362 BIC")
+		}
+	}
+	if lei != "" {
+		if err := iban.ValidateLEI(lei); err != nil {
+			addErr("PAIN001_INVALID_LEI", "FinInstnId", label+" invalid ISO 17442 LEI")
 		}
 	}
 }
@@ -587,12 +682,21 @@ func isStrictUnsignedXMLDecimal(s string) bool {
 		}
 		digits++
 	}
-	return digits > 0
+	return digits > 0 && digits <= 18
 }
 
-func isValidISODatePrefix(raw string) bool {
+func isValidChrgBr(s string) bool {
+	switch s {
+	case "DEBT", "CRED", "SHAR", "SLEV":
+		return true
+	default:
+		return false
+	}
+}
+
+func isStrictISODate(raw string) bool {
 	s := strings.TrimSpace(raw)
-	if len(s) < 10 || s[4] != '-' || s[7] != '-' {
+	if len(s) != 10 || s[4] != '-' || s[7] != '-' {
 		return false
 	}
 	yStr, mStr, dStr := s[:4], s[5:7], s[8:10]
@@ -607,6 +711,49 @@ func isValidISODatePrefix(raw string) bool {
 	}
 	dim := baicodes.DaysInMonth(yr, mo)
 	return dim > 0 && da >= 1 && da <= dim
+}
+
+func isStrictISODateTime(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if len(s) < 19 || s[10] != 'T' {
+		return false
+	}
+	if !isStrictISODate(s[:10]) {
+		return false
+	}
+	if s[13] != ':' || s[16] != ':' {
+		return false
+	}
+	hStr, mStr, secStr := s[11:13], s[14:16], s[17:19]
+	if !isAllDigits(hStr) || !isAllDigits(mStr) || !isAllDigits(secStr) {
+		return false
+	}
+	hh, _ := strconv.Atoi(hStr)
+	mm, _ := strconv.Atoi(mStr)
+	ss, _ := strconv.Atoi(secStr)
+	if hh > 23 || mm > 59 || ss > 59 {
+		return false
+	}
+	rest := s[19:]
+	if len(rest) > 0 && rest[0] == '.' {
+		i := 1
+		for i < len(rest) && rest[i] >= '0' && rest[i] <= '9' {
+			i++
+		}
+		if i == 1 {
+			return false
+		}
+		rest = rest[i:]
+	}
+	if rest == "" || rest == "Z" {
+		return true
+	}
+	if len(rest) == 6 && (rest[0] == '+' || rest[0] == '-') && rest[3] == ':' && isAllDigits(rest[1:3]) && isAllDigits(rest[4:6]) {
+		oh, _ := strconv.Atoi(rest[1:3])
+		om, _ := strconv.Atoi(rest[4:6])
+		return oh <= 23 && om <= 59
+	}
+	return false
 }
 
 func isValidUUIDv4(s string) bool {
@@ -765,7 +912,7 @@ func (u *painUTF16Reader) Read(p []byte) (int, error) {
 			} else {
 				last = binary.BigEndian.Uint16(u.buf[even-2:])
 			}
-			if utf16.IsSurrogate(rune(last)) {
+			if last >= 0xD800 && last <= 0xDBFF {
 				even -= 2
 			}
 		}

@@ -156,10 +156,13 @@ func TestBAI2EdgeAndErrorPaths(t *testing.T) {
 			t.Errorf("expected error code %s in %+v", code, rep.Errors)
 		}
 	}
-	for _, wcode := range []string{"BAI2_03_SUMMARY_WARN", "BAI2_UNKNOWN_TYPE_CODE"} {
+	for _, wcode := range []string{"BAI2_UNKNOWN_TYPE_CODE"} {
 		if !hasWarnCode(rep, wcode) {
 			t.Errorf("expected warning code %s in %+v", wcode, rep.Warnings)
 		}
+	}
+	if !hasErrCode(rep, "BAI2_03_SUMMARY_ERROR") {
+		t.Errorf("expected BAI2_03_SUMMARY_ERROR for non-integer item count in %+v", rep.Errors)
 	}
 
 	// Count mismatch, 98 account mismatch, missing 01/99, short 49/98/99, detail outside account, truncated 03 triplet.
@@ -291,7 +294,7 @@ func TestMT940EdgeAndErrorPaths(t *testing.T) {
 	// signed/negative diff int64 overflows in 16, 49, 98, 99, unclosed 03+02 when 99 arrives, and 99 total mismatch.
 	outsideAndCustom := strings.Join([]string{
 		"01,S,R,261208,0800,1,,,2/",
-		"03,A,,,915,100,,Z/",
+		"03,A,,915,100,,Z/",
 		"49,100,2/",
 		"02,R,O,1,261208,2359,USD,2/",
 		"03,B,USD,010,100,,Z/",
@@ -331,8 +334,8 @@ func TestMT940EdgeAndErrorPaths(t *testing.T) {
 	if _, errs, _ := audit.Extract03Summaries(lexer.BAI2Record{Code: "03", Fields: []string{"03", "A"}}); len(errs) == 0 {
 		t.Fatalf("expected error on 03 with <3 fields")
 	}
-	if items, _, _ := audit.Extract03Summaries(lexer.BAI2Record{Code: "03", Fields: []string{"03", "A", "USD", "", "165", "100", "1"}}); len(items) != 1 || items[0].AmountMinor != 100 {
-		t.Fatalf("expected blank slot skipped cleanly, got %+v", items)
+	if _, errs, _ := audit.Extract03Summaries(lexer.BAI2Record{Code: "03", Fields: []string{"03", "A", "USD", "", "165", "100", "1"}}); len(errs) == 0 {
+		t.Fatalf("expected error on empty 03 summary type code")
 	}
 
 	// MT940 15d length enforcement (>15 chars rejected) + :61: txNet int64 overflow + ParseMT940Balance / ParseMT940Tx61 extra edge cases.
