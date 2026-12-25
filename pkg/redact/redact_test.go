@@ -723,3 +723,60 @@ func FuzzAuditAndRedactMT940(f *testing.F) {
 		}
 	})
 }
+
+func TestRedactMT940Block3And5FailClosedAndMask(t *testing.T) {
+	cases := []struct {
+		name   string
+		input  string
+		secret string
+	}{
+		{
+			name:   "unclosed_block3",
+			input:  "{1:F01COBADEFFXXXX0001000001}{2:I940DEUTDEFFXXXXN}{3:{108:LEAKED_UNCLOSED_B3\n{4:\n:20:REF1\n:25:DE89PRIV\n:60F:C261208EUR10,00\n:62F:C261208EUR10,00\n-}\n",
+			secret: "LEAKED_UNCLOSED_B3",
+		},
+		{
+			name:   "unknown_block3_subtag",
+			input:  "{1:F01COBADEFFXXXX0001000001}{2:I940DEUTDEFFXXXXN}{3:{103:CAD}{999:SECRET_TAG_999}}{4:\n:20:REF1\n:25:DE89PRIV\n:60F:C261208EUR10,00\n:62F:C261208EUR10,00\n-}\n",
+			secret: "SECRET_TAG_999",
+		},
+		{
+			name:   "unclosed_block5_trailer",
+			input:  "{1:F01COBADEFFXXXX0001000001}{2:I940DEUTDEFFXXXXN}{4:\n:20:REF1\n:25:DE89PRIV\n:60F:C261208EUR10,00\n:62F:C261208EUR10,00\n-}{5:{DLM:LEAKED_UNCLOSED_B5\n",
+			secret: "LEAKED_UNCLOSED_B5",
+		},
+		{
+			name:   "unknown_block5_subtag",
+			input:  "{1:F01COBADEFFXXXX0001000001}{2:I940DEUTDEFFXXXXN}{4:\n:20:REF1\n:25:DE89PRIV\n:60F:C261208EUR10,00\n:62F:C261208EUR10,00\n-}{5:{CHK:ABCDEF123456}{999:SECRET_B5_999}}\n",
+			secret: "SECRET_B5_999",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var failOut bytes.Buffer
+			err := redact.RedactMT940(strings.NewReader(tc.input), &failOut, redact.Options{
+				Seed:        "test-seed",
+				UnknownMode: "fail",
+			})
+			if !errors.Is(err, redact.ErrUnknownRecord) {
+				t.Fatalf("expected ErrUnknownRecord under UnknownMode=fail, got err=%v out=%q", err, failOut.String())
+			}
+			if strings.Contains(err.Error(), tc.secret) {
+				t.Fatalf("error message leaked secret %q: %v", tc.secret, err)
+			}
+
+			var maskOut bytes.Buffer
+			err = redact.RedactMT940(strings.NewReader(tc.input), &maskOut, redact.Options{
+				Seed:        "test-seed",
+				UnknownMode: "mask",
+			})
+			if err != nil {
+				t.Fatalf("expected nil error under UnknownMode=mask, got %v", err)
+			}
+			if strings.Contains(maskOut.String(), tc.secret) {
+				t.Fatalf("masked output leaked secret %q:\n%s", tc.secret, maskOut.String())
+			}
+		})
+	}
+}

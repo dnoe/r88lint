@@ -918,7 +918,10 @@ func redactMT940Stream(stream *lexer.MT940Stream, w io.Writer, opts Options, unk
 	for i, stmt := range stream.Statements {
 		if stmt.Header != "" {
 			for _, hl := range strings.Split(stmt.Header, "\n") {
-				cleanHL := redactMT940HeaderLine(hl, seed, opts.RedactRouting)
+				cleanHL, err := redactMT940HeaderLine(hl, seed, opts.RedactRouting, unknownMode)
+				if err != nil {
+					return err
+				}
 				if idx := strings.Index(cleanHL, "{4:"); idx >= 0 {
 					out.WriteString(cleanHL[:idx+3])
 					out.WriteString(le)
@@ -1005,11 +1008,11 @@ func redactMT940Stream(stream *lexer.MT940Stream, w io.Writer, opts Options, unk
 			}
 		}
 		if stmt.Trailer != "" {
-			if opts.RedactRouting {
-				out.WriteString(redactMT940Trailer(stmt.Trailer, seed) + le)
-			} else {
-				out.WriteString(stmt.Trailer + le)
+			cleanTrl, err := redactMT940Trailer(stmt.Trailer, seed, unknownMode)
+			if err != nil {
+				return err
 			}
+			out.WriteString(cleanTrl + le)
 		} else if i < len(stream.Statements)-1 && stmt.Header != "" {
 			out.WriteString("-" + le)
 		}
@@ -1058,7 +1061,7 @@ func redactMT940Line61(val string, seed string) string {
 	return prefix + token("R", refTail, seed, 8)
 }
 
-func redactMT940HeaderLine(line, seed string, redactRouting bool) string {
+func redactMT940HeaderLine(line, seed string, redactRouting bool, unknownMode string) (string, error) {
 	var out strings.Builder
 	i := 0
 	for i < len(line) {
@@ -1067,16 +1070,33 @@ func redactMT940HeaderLine(line, seed string, redactRouting bool) string {
 			i++
 			continue
 		}
+		if strings.HasPrefix(line[i:], "{4:") {
+			out.WriteString("{4:")
+			break
+		}
 		end := consumeBalancedFIN(line[i:])
 		if end <= 0 {
-			out.WriteString(line[i:])
+			if unknownMode != "mask" {
+				return "", fmt.Errorf("%w: unbalanced MT940 FIN header block", ErrUnknownRecord)
+			}
+			out.WriteString(token("HDR", line[i:], seed, 12))
 			break
 		}
 		blk := line[i : i+end]
 		i += end
 		switch {
 		case strings.HasPrefix(blk, "{3:"):
-			out.WriteString(redactMT940Block3(blk, seed))
+			cleanB3, err := redactMT940Block3(blk, seed, unknownMode)
+			if err != nil {
+				return "", err
+			}
+			out.WriteString(cleanB3)
+		case strings.HasPrefix(blk, "{5:") && strings.HasSuffix(blk, "}"):
+			cleanB5, err := redactMT940Block5(blk, seed, unknownMode)
+			if err != nil {
+				return "", err
+			}
+			out.WriteString(cleanB5)
 		case redactRouting && (strings.HasPrefix(blk, "{1:F01") || strings.HasPrefix(blk, "{1:F21")) && len(blk) >= 19:
 			lt := synthLT12(blk[6:18], seed)
 			out.WriteString(blk[:6] + lt + blk[18:])
@@ -1086,11 +1106,16 @@ func redactMT940HeaderLine(line, seed string, redactRouting bool) string {
 		case redactRouting && (strings.HasPrefix(blk, "{2:O940") || strings.HasPrefix(blk, "{2:O950") || strings.HasPrefix(blk, "{2:O942")) && len(blk) >= 30:
 			lt := synthLT12(blk[17:29], seed)
 			out.WriteString(blk[:17] + lt + blk[29:])
-		default:
+		case strings.HasPrefix(blk, "{1:") || strings.HasPrefix(blk, "{2:"):
 			out.WriteString(blk)
+		default:
+			if unknownMode != "mask" {
+				return "", fmt.Errorf("%w: unknown MT940 FIN header block", ErrUnknownRecord)
+			}
+			out.WriteString(token("HDR", blk, seed, 12))
 		}
 	}
-	return out.String()
+	return out.String(), nil
 }
 
 func consumeBalancedFIN(s string) int {
@@ -1124,10 +1149,26 @@ func synthLT12(origLT, seed string) string {
 	return bic[:8] + "A" + branch
 }
 
-func redactMT940Block3(blk, seed string) string {
+func isShortUpperAlnum(s string, maxLen int) bool {
+	if len(s) == 0 || len(s) > maxLen {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+			return false
+		}
+	}
+	return true
+}
+
+func redactMT940Block3(blk, seed, unknownMode string) (string, error) {
 	// blk has form `{3:{tag:val}...}`
 	if len(blk) < 4 || !strings.HasPrefix(blk, "{3:") || !strings.HasSuffix(blk, "}") {
-		return blk
+		if unknownMode != "mask" {
+			return "", fmt.Errorf("%w: malformed MT940 Block 3", ErrUnknownRecord)
+		}
+		return token("B3", blk, seed, 12), nil
 	}
 	inner := blk[3 : len(blk)-1]
 	var out strings.Builder
@@ -1135,25 +1176,41 @@ func redactMT940Block3(blk, seed string) string {
 	pos := 0
 	for pos < len(inner) {
 		if inner[pos] != '{' {
-			out.WriteByte(inner[pos])
-			pos++
-			continue
+			if unknownMode != "mask" {
+				return "", fmt.Errorf("%w: unexpected content in MT940 Block 3", ErrUnknownRecord)
+			}
+			out.WriteString(token("B3", inner[pos:], seed, 12))
+			break
 		}
 		end := consumeBalancedFIN(inner[pos:])
 		if end <= 0 {
-			out.WriteString(inner[pos:])
+			if unknownMode != "mask" {
+				return "", fmt.Errorf("%w: unbalanced MT940 Block 3 sub-tag", ErrUnknownRecord)
+			}
+			out.WriteString(token("B3", inner[pos:], seed, 12))
 			break
 		}
 		sub := inner[pos : pos+end]
 		pos += end
 		colon := strings.IndexByte(sub, ':')
 		if colon <= 1 || !strings.HasSuffix(sub, "}") {
-			out.WriteString(sub)
+			if unknownMode != "mask" {
+				return "", fmt.Errorf("%w: malformed MT940 Block 3 sub-tag", ErrUnknownRecord)
+			}
+			out.WriteString(token("B3", sub, seed, 12))
 			continue
 		}
 		tag := sub[1:colon]
 		val := sub[colon+1 : len(sub)-1]
 		switch tag {
+		case "103", "111", "113", "119":
+			if isShortUpperAlnum(val, 8) {
+				out.WriteString(sub)
+			} else if unknownMode != "mask" {
+				return "", fmt.Errorf("%w: invalid MT940 Block 3 tag %q value", ErrUnknownRecord, tag)
+			} else {
+				out.WriteString("{" + tag + ":" + token("B3", val, seed, 12) + "}")
+			}
 		case "108":
 			out.WriteString("{108:" + token("MUR", val, seed, 12) + "}")
 		case "121":
@@ -1165,14 +1222,17 @@ func redactMT940Block3(blk, seed string) string {
 		case "434":
 			out.WriteString("{434:" + token("A434", val, seed, 12) + "}")
 		default:
-			out.WriteString(sub)
+			if unknownMode != "mask" {
+				return "", fmt.Errorf("%w: unknown MT940 Block 3 tag %q", ErrUnknownRecord, tag)
+			}
+			out.WriteString("{" + tag + ":" + token("B3", val, seed, 12) + "}")
 		}
 	}
 	out.WriteByte('}')
-	return out.String()
+	return out.String(), nil
 }
 
-func redactMT940Trailer(trailer, seed string) string {
+func redactMT940Trailer(trailer, seed, unknownMode string) (string, error) {
 	var out strings.Builder
 	i := 0
 	for i < len(trailer) {
@@ -1183,53 +1243,79 @@ func redactMT940Trailer(trailer, seed string) string {
 		}
 		end := consumeBalancedFIN(trailer[i:])
 		if end <= 0 {
-			out.WriteString(trailer[i:])
+			if unknownMode != "mask" {
+				return "", fmt.Errorf("%w: unbalanced MT940 FIN trailer block", ErrUnknownRecord)
+			}
+			out.WriteString(token("TRL", trailer[i:], seed, 12))
 			break
 		}
 		blk := trailer[i : i+end]
 		i += end
 		if strings.HasPrefix(blk, "{5:") && strings.HasSuffix(blk, "}") {
-			out.WriteString(redactMT940Block5(blk, seed))
+			cleanB5, err := redactMT940Block5(blk, seed, unknownMode)
+			if err != nil {
+				return "", err
+			}
+			out.WriteString(cleanB5)
 		} else {
-			out.WriteString(blk)
+			if unknownMode != "mask" {
+				return "", fmt.Errorf("%w: unknown MT940 FIN trailer block", ErrUnknownRecord)
+			}
+			out.WriteString(token("TRL", blk, seed, 12))
 		}
 	}
-	return out.String()
+	return out.String(), nil
 }
 
-func redactMT940Block5(blk, seed string) string {
+func redactMT940Block5(blk, seed, unknownMode string) (string, error) {
 	inner := blk[3 : len(blk)-1]
 	var out strings.Builder
 	out.WriteString("{5:")
 	pos := 0
 	for pos < len(inner) {
 		if inner[pos] != '{' {
-			out.WriteByte(inner[pos])
-			pos++
-			continue
+			if unknownMode != "mask" {
+				return "", fmt.Errorf("%w: unexpected content in MT940 Block 5", ErrUnknownRecord)
+			}
+			out.WriteString(token("B5", inner[pos:], seed, 12))
+			break
 		}
 		end := consumeBalancedFIN(inner[pos:])
 		if end <= 0 {
-			out.WriteString(inner[pos:])
+			if unknownMode != "mask" {
+				return "", fmt.Errorf("%w: unbalanced MT940 Block 5 sub-tag", ErrUnknownRecord)
+			}
+			out.WriteString(token("B5", inner[pos:], seed, 12))
 			break
 		}
 		sub := inner[pos : pos+end]
 		pos += end
 		colon := strings.IndexByte(sub, ':')
 		if colon <= 1 || !strings.HasSuffix(sub, "}") {
-			out.WriteString(sub)
+			if unknownMode != "mask" {
+				return "", fmt.Errorf("%w: malformed MT940 Block 5 sub-tag", ErrUnknownRecord)
+			}
+			out.WriteString(token("B5", sub, seed, 12))
 			continue
 		}
 		tag := sub[1:colon]
 		val := sub[colon+1 : len(sub)-1]
-		if val == "" || (tag == "CHK" && len(val) == 12 && isHexString(val)) {
-			out.WriteString(sub)
-			continue
+		switch tag {
+		case "CHK", "MAC", "PAC", "PDE", "PDM", "DLM", "MRF", "SYS", "TNG":
+			if val == "" || (tag == "CHK" && len(val) == 12 && isHexString(val)) {
+				out.WriteString(sub)
+				continue
+			}
+			out.WriteString("{" + tag + ":" + token("B5", val, seed, 12) + "}")
+		default:
+			if unknownMode != "mask" {
+				return "", fmt.Errorf("%w: unknown MT940 Block 5 tag %q", ErrUnknownRecord, tag)
+			}
+			out.WriteString("{" + tag + ":" + token("B5", val, seed, 12) + "}")
 		}
-		out.WriteString("{" + tag + ":" + token("B5", val, seed, 12) + "}")
 	}
 	out.WriteByte('}')
-	return out.String()
+	return out.String(), nil
 }
 
 func isHexString(s string) bool {

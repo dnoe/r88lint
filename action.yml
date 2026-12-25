@@ -156,7 +156,13 @@ runs:
             if ext == ".xml" and fmt_filter in ("", "auto"):
                 try:
                     with open(path, "rb") as fh:
-                        head = fh.read(2048).upper()
+                        raw = fh.read(4096)
+                    if raw.startswith(b"\xff\xfe"):
+                        head = raw[2:].decode("utf-16-le", errors="ignore").upper().encode("ascii", errors="ignore")
+                    elif raw.startswith(b"\xfe\xff"):
+                        head = raw[2:].decode("utf-16-be", errors="ignore").upper().encode("ascii", errors="ignore")
+                    else:
+                        head = raw[:2048].upper()
                     if b"CSTMRCDTTRFINITN" not in head and b"PAIN.001.001." not in head:
                         return False
                 except OSError:
