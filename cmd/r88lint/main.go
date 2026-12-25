@@ -48,6 +48,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runRedact(args[1:], stdin, stdout, stderr)
 	case "preview":
 		return runPreview(args[1:], stdin, stdout, stderr)
+	case "mcp":
+		return runMCP(stdin, stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "unknown subcommand %q\n\n", args[0])
 		printUsage(stderr)
@@ -64,6 +66,7 @@ Usage:
   r88lint isocode [--json] [--list] [--category <cat>] [<code>]
   r88lint redact [--seed <salt>] [--format auto|bai2|mt940|pain.001] [--redact-routing] [--unknown-tags fail|mask] [-o <out>] <file|->
   r88lint preview [--json] [--format auto|bai2|mt940|pain.001] <file|->
+  r88lint mcp
   r88lint version`)
 }
 

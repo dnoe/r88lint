@@ -176,3 +176,18 @@ Part of the [`isomerica.net`](https://isomerica.net) suite of deterministic prot
 - **Supply Chain & EDI:** [`x12hook.dev`](https://x12hook.dev) · [`edifacthook.dev`](https://edifacthook.dev) · [`cxmlhook.dev`](https://cxmlhook.dev) · [`cargohook.dev`](https://cargohook.dev) · [`as2hook.dev`](https://as2hook.dev)
 - **Legal & E-Invoicing:** [`ledeshook.dev`](https://ledeshook.dev) · [`zughook.dev`](https://zughook.dev)
 - **Project Controls & EV Charging:** [`xerhook.dev`](https://xerhook.dev) · [`ocpphook.dev`](https://ocpphook.dev)
+
+## MCP Server (stdio)
+
+Run `r88lint` as a zero-dependency local JSON-RPC 2.0 MCP server for Claude, Cursor, and other AI coding agents (`r88_lint`, `r88_redact`, `r88_explain`):
+
+```json
+{
+  "mcpServers": {
+    "r88lint": {
+      "command": "r88lint",
+      "args": ["mcp"]
+    }
+  }
+}
+```
