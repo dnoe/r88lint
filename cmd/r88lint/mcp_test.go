@@ -78,3 +78,20 @@ func TestCLI_MCP(t *testing.T) {
 		t.Fatalf("unexpected tool error: %s / %s", lines[3], lines[5])
 	}
 }
+
+func TestCLI_MCP_ExplainDashPrefixCode(t *testing.T) {
+	for _, code := range []string{"--list", "-h"} {
+		res := handleMCPToolCall(json.RawMessage(`{"name":"r88_explain","arguments":{"code":"` + code + `"}}`))
+		if isErr, _ := res["isError"].(bool); !isErr {
+			t.Fatalf("expected unknown code error for %q (must not be parsed as flag), got %+v", code, res)
+		}
+		content, _ := res["content"].([]map[string]any)
+		if len(content) == 0 {
+			t.Fatalf("missing content for %q: %+v", code, res)
+		}
+		txt, _ := content[0]["text"].(string)
+		if strings.Contains(txt, "Usage:") || strings.Contains(txt, "165") {
+			t.Fatalf("dash-prefixed code %q was interpreted as CLI flag: %s", code, txt)
+		}
+	}
+}
