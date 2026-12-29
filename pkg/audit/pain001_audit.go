@@ -168,7 +168,7 @@ func AuditPAIN001(r io.Reader) (*Report, error) {
 	if verNum < 2 || verNum > 13 {
 		return nil, fmt.Errorf("unsupported pain.001 schema version %q", verStr)
 	}
-	usesBICFI := verNum >= 6
+	usesBICFI := verNum >= 4
 	usesExecDateChoice := verNum >= 8
 
 	rep := &Report{

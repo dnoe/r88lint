@@ -144,13 +144,30 @@ func RedactPAIN001Bytes(raw []byte, w io.Writer, opts Options) error {
 					continue
 				}
 				if attr.Name.Local == "Ccy" && attr.Name.Space == "" {
-					cleanSE.Attr = append(cleanSE.Attr, xml.Attr{Name: xml.Name{Local: "Ccy"}, Value: attr.Value})
+					if len(attr.Value) == 3 && attr.Value[0] >= 'A' && attr.Value[0] <= 'Z' && attr.Value[1] >= 'A' && attr.Value[1] <= 'Z' && attr.Value[2] >= 'A' && attr.Value[2] <= 'Z' {
+						cleanSE.Attr = append(cleanSE.Attr, xml.Attr{Name: xml.Name{Local: "Ccy"}, Value: attr.Value})
+					} else if unkMode != "mask" {
+						return fmt.Errorf("%w: invalid Ccy attribute value", ErrUnknownRecord)
+					} else {
+						cleanSE.Attr = append(cleanSE.Attr, xml.Attr{Name: xml.Name{Local: "Ccy"}, Value: "XXX"})
+					}
 					continue
 				}
 				if attr.Name.Space == "http://www.w3.org/2001/XMLSchema-instance" || attr.Name.Space == "xsi" {
-					if attr.Name.Local == "nil" || attr.Name.Local == "type" {
-						cleanSE.Attr = append(cleanSE.Attr, xml.Attr{Name: xml.Name{Local: "xsi:" + attr.Name.Local}, Value: attr.Value})
-						needsXSI = true
+					if attr.Name.Local == "nil" {
+						v := strings.TrimSpace(attr.Value)
+						if v == "true" || v == "false" || v == "1" || v == "0" {
+							cleanSE.Attr = append(cleanSE.Attr, xml.Attr{Name: xml.Name{Local: "xsi:nil"}, Value: v})
+							needsXSI = true
+						}
+					} else if attr.Name.Local == "type" {
+						v := strings.TrimSpace(attr.Value)
+						if isSafePAINXMLQName(v) {
+							cleanSE.Attr = append(cleanSE.Attr, xml.Attr{Name: xml.Name{Local: "xsi:type"}, Value: v})
+							needsXSI = true
+						} else if unkMode != "mask" {
+							return fmt.Errorf("%w: invalid xsi:type attribute value", ErrUnknownRecord)
+						}
 					}
 					continue
 				}
@@ -314,6 +331,19 @@ func isAllowedPAINPrtryParent(parent string) bool {
 	default:
 		return false
 	}
+}
+
+func isSafePAINXMLQName(s string) bool {
+	if len(s) == 0 || len(s) > 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == ':' || c == '.') {
+			return false
+		}
+	}
+	return true
 }
 
 func isAllowedPAINStructuralLeaf(leaf string) bool {

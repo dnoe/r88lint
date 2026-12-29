@@ -107,7 +107,13 @@ func handleMCPToolCall(rawParams json.RawMessage) map[string]any {
 		args = append(args, "-")
 		rc = runRedact(args, strings.NewReader(p.Arguments.Content), &out, &errBuf)
 	case "r88_explain":
-		rc = runExplain([]string{"--json", "--", strings.TrimSpace(p.Arguments.Code)}, &out, &errBuf)
+		code := strings.TrimSpace(p.Arguments.Code)
+		rc = runExplain([]string{"--json", "--", code}, &out, &errBuf)
+		if rc != 0 {
+			out.Reset()
+			errBuf.Reset()
+			rc = runISOCode([]string{"--json", "--", code}, &out, &errBuf)
+		}
 	default:
 		return mcpTextResult("unknown tool: "+p.Name, true)
 	}

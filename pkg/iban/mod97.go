@@ -252,8 +252,10 @@ func IsValidBIC2008(raw string) bool {
 func SyntheticBIC(original, seed string) string {
 	trimmed := strings.ToUpper(strings.TrimSpace(original))
 	cc := "DE"
-	if len(trimmed) >= 6 && trimmed[4] >= 'A' && trimmed[4] <= 'Z' && trimmed[5] >= 'A' && trimmed[5] <= 'Z' {
-		cc = trimmed[4:6]
+	if len(trimmed) >= 6 {
+		if _, ok := iso3166Alpha2[trimmed[4:6]]; ok {
+			cc = trimmed[4:6]
+		}
 	}
 	h := sha256.Sum256([]byte(seed + "\x00BIC\x00" + trimmed))
 	var bank [4]byte

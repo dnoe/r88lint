@@ -940,14 +940,21 @@ func redactMT940Stream(stream *lexer.MT940Stream, w io.Writer, opts Options, unk
 			case "25":
 				out.WriteString(":25:" + token("IBAN", tag.Value, seed, 12) + le)
 			case "25P":
-				parts := strings.SplitN(tag.Value, "\n", 2)
+				parts := strings.Split(tag.Value, "\n")
 				masked := token("IBAN", parts[0], seed, 12)
-				if len(parts) == 2 && strings.TrimSpace(parts[1]) != "" {
+				if len(parts) >= 2 && strings.TrimSpace(parts[1]) != "" {
 					bicLine := strings.TrimSpace(parts[1])
 					if opts.RedactRouting {
 						masked += le + iban.SyntheticBIC(bicLine, seed)
-					} else {
+					} else if iban.IsValidBIC(bicLine) {
 						masked += le + bicLine
+					} else {
+						masked += le + token("BIC", bicLine, seed, 11)
+					}
+				}
+				for extraIdx := 2; extraIdx < len(parts); extraIdx++ {
+					if strings.TrimSpace(parts[extraIdx]) != "" {
+						masked += le + token("TAG", parts[extraIdx], seed, 12)
 					}
 				}
 				out.WriteString(":25P:" + masked + le)
@@ -1107,7 +1114,13 @@ func redactMT940HeaderLine(line, seed string, redactRouting bool, unknownMode st
 			lt := synthLT12(blk[17:29], seed)
 			out.WriteString(blk[:17] + lt + blk[29:])
 		case strings.HasPrefix(blk, "{1:") || strings.HasPrefix(blk, "{2:"):
-			out.WriteString(blk)
+			if isValidMT940HeaderBlock12(blk) {
+				out.WriteString(blk)
+			} else if unknownMode != "mask" {
+				return "", fmt.Errorf("%w: malformed MT940 FIN Block 1/2 header", ErrUnknownRecord)
+			} else {
+				out.WriteString(token("HDR", blk, seed, 12))
+			}
 		default:
 			if unknownMode != "mask" {
 				return "", fmt.Errorf("%w: unknown MT940 FIN header block", ErrUnknownRecord)
@@ -1155,6 +1168,31 @@ func isShortUpperAlnum(s string, maxLen int) bool {
 	}
 	for i := 0; i < len(s); i++ {
 		c := s[i]
+		if !((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidMT940HeaderBlock12(blk string) bool {
+	if len(blk) < 6 || !strings.HasSuffix(blk, "}") {
+		return false
+	}
+	inner := blk[3 : len(blk)-1]
+	if strings.HasPrefix(blk, "{1:") {
+		if len(inner) < 8 || len(inner) > 40 || (!strings.HasPrefix(inner, "F01") && !strings.HasPrefix(inner, "F21")) {
+			return false
+		}
+	} else if strings.HasPrefix(blk, "{2:") {
+		if len(inner) < 12 || len(inner) > 64 || (inner[0] != 'I' && inner[0] != 'O') {
+			return false
+		}
+	} else {
+		return false
+	}
+	for i := 0; i < len(inner); i++ {
+		c := inner[i]
 		if !((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
 			return false
 		}
