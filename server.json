@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.dnoe/r88lint",
   "title": "r88lint (BAI2, MT940, camt.053 & NACHA)",
-  "description": "Zero-float bank statement linter, checksum auditor, PII redactor, and MCP server for BAI2, MT940, camt.053, pain.001, and NACHA.",
+  "description": "Zero-float BAI2, MT940, camt.053, pain.001 & NACHA linter, redactor & MCP server.",
   "version": "0.1.4",
   "websiteUrl": "https://record88.dev",
   "repository": {
@@ -17,6 +17,12 @@
       "transport": {
         "type": "stdio"
       }
+    }
+  ],
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://record88.dev/mcp"
     }
   ]
 }
