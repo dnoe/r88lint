@@ -780,3 +780,55 @@ func TestRedactMT940Block3And5FailClosedAndMask(t *testing.T) {
 		})
 	}
 }
+
+func TestRedactMT940ECEDPolarityAndThreeLine25P(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		le   string
+	}{
+		{name: "LF", le: "\n"},
+		{name: "CRLF", le: "\r\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := strings.Join([]string{
+				":20:STMT1",
+				":25P:DE89370400440532013000",
+				"DEUTDEFFXXX",
+				"SECRET_THIRD_LINE_PII",
+				":60F:C261208EUR100,00",
+				":61:2612081208EC10,00NTRFEC_SECRET_REF",
+				":61:2612081208ED5,00NMSCED_SECRET_REF",
+				":62F:C261208EUR105,00",
+				"-",
+			}, tc.le) + tc.le
+
+			for _, rr := range []bool{false, true} {
+				var out bytes.Buffer
+				if err := redact.RedactMT940(strings.NewReader(in), &out, redact.Options{
+					Seed:          "efy-seed",
+					RedactRouting: rr,
+				}); err != nil {
+					t.Fatalf("RedactMT940(rr=%v): %v", rr, err)
+				}
+				got := out.String()
+				for _, leak := range []string{"SECRET_THIRD_LINE_PII", "EC_SECRET_REF", "ED_SECRET_REF", "DE89370400440532013000"} {
+					if strings.Contains(got, leak) {
+						t.Fatalf("rr=%v leaked %q:\n%s", rr, leak, got)
+					}
+				}
+				if strings.Contains(got, "RAW61") {
+					t.Fatalf("EC/ED :61: lines collapsed to RAW61 (rr=%v):\n%s", rr, got)
+				}
+				if !strings.Contains(got, ":61:2612081208EC10,00NTRFR_") || !strings.Contains(got, ":61:2612081208ED5,00NMSCR_") {
+					t.Fatalf("EC/ED :61: prefix not preserved (rr=%v):\n%s", rr, got)
+				}
+				if rr && strings.Contains(got, "DEUTDEFFXXX") {
+					t.Fatalf("expected BIC synthesized when RedactRouting=true:\n%s", got)
+				}
+				if !rr && !strings.Contains(got, "DEUTDEFFXXX") {
+					t.Fatalf("expected valid BIC preserved when RedactRouting=false:\n%s", got)
+				}
+			}
+		})
+	}
+}

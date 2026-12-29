@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/dnoe/r88lint/pkg/audit"
 	"github.com/dnoe/r88lint/pkg/lexer"
@@ -415,4 +416,55 @@ func FuzzAuditPAIN001(f *testing.F) {
 		}
 		_, _ = audit.AuditPAIN001(bytes.NewReader(data))
 	})
+}
+
+type twoByteChunkReader struct {
+	b   []byte
+	off int
+}
+
+func (r *twoByteChunkReader) Read(p []byte) (int, error) {
+	if r.off >= len(r.b) {
+		return 0, io.EOF
+	}
+	n := 2
+	if len(p) < n {
+		n = len(p)
+	}
+	if r.off+n > len(r.b) {
+		n = len(r.b) - r.off
+	}
+	copy(p, r.b[r.off:r.off+n])
+	r.off += n
+	return n, nil
+}
+
+func TestAuditPAIN001UTF16SurrogateSplitAndOddEOF(t *testing.T) {
+	// High + low surrogate pair (U+1F600) delivered in 2-byte chunks must never trigger (0, nil) / io.ErrNoProgress.
+	doc := `<?xml version="1.0" encoding="UTF-16"?><Document xmlns="urn:iso:std:iso:20022:tech:xsd:pain.001.001.09"><CstmrCdtTrfInitn><GrpHdr><MsgId>M1</MsgId><CreDtTm>2026-12-09T10:00:00Z</CreDtTm><NbOfTxs>1</NbOfTxs><CtrlSum>10.00</CtrlSum><InitgPty><Nm>Acme 😀 Corp</Nm></InitgPty></GrpHdr><PmtInf><PmtInfId>P1</PmtInfId><PmtMtd>TRF</PmtMtd><NbOfTxs>1</NbOfTxs><CtrlSum>10.00</CtrlSum><ReqdExctnDt><Dt>2026-12-10</Dt></ReqdExctnDt><Dbtr><Nm>A</Nm></Dbtr><DbtrAcct><Id><IBAN>DE89370400440532013000</IBAN></Id></DbtrAcct><DbtrAgt><FinInstnId><BICFI>DEUTDEFFXXX</BICFI></FinInstnId></DbtrAgt><CdtTrfTxInf><PmtId><EndToEndId>E1</EndToEndId></PmtId><Amt><InstdAmt Ccy="EUR">10.00</InstdAmt></Amt><Cdtr><Nm>B</Nm></Cdtr><CdtrAcct><Id><IBAN>NL91ABNA0417164300</IBAN></Id></CdtrAcct></CdtTrfTxInf></PmtInf></CstmrCdtTrfInitn></Document>`
+	u16 := []uint16{}
+	for _, rn := range doc {
+		r1, r2 := utf16.EncodeRune(rn)
+		if r1 == utf8.RuneError && r2 == utf8.RuneError {
+			u16 = append(u16, uint16(rn))
+		} else {
+			u16 = append(u16, uint16(r1), uint16(r2))
+		}
+	}
+	le := []byte{0xFF, 0xFE}
+	for _, u := range u16 {
+		var p [2]byte
+		binary.LittleEndian.PutUint16(p[:], u)
+		le = append(le, p[:]...)
+	}
+	rep, err := audit.AuditPAIN001(&twoByteChunkReader{b: le})
+	if err != nil || !rep.Valid || !rep.Reconciled {
+		t.Fatalf("UTF-16 2-byte surrogate split failed: err=%v rep=%+v", err, rep)
+	}
+
+	// Odd trailing byte (truncated UTF-16 stream) at EOF must return an error instead of silently dropping data.
+	odd := le[:len(le)-1]
+	if _, err := audit.AuditPAIN001(bytes.NewReader(odd)); err == nil {
+		t.Fatalf("expected error on truncated odd-length UTF-16 stream at EOF")
+	}
 }

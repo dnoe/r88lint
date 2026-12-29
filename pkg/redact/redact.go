@@ -940,7 +940,7 @@ func redactMT940Stream(stream *lexer.MT940Stream, w io.Writer, opts Options, unk
 			case "25":
 				out.WriteString(":25:" + token("IBAN", tag.Value, seed, 12) + le)
 			case "25P":
-				parts := strings.Split(tag.Value, "\n")
+				parts := strings.Split(strings.ReplaceAll(tag.Value, "\r\n", "\n"), "\n")
 				masked := token("IBAN", parts[0], seed, 12)
 				if len(parts) >= 2 && strings.TrimSpace(parts[1]) != "" {
 					bicLine := strings.TrimSpace(parts[1])
@@ -1040,7 +1040,7 @@ func redactMT940Line61(val string, seed string) string {
 		pos += 4
 	}
 	switch {
-	case pos+2 <= len(first) && (first[pos:pos+2] == "RC" || first[pos:pos+2] == "RD"):
+	case pos+2 <= len(first) && (first[pos:pos+2] == "RC" || first[pos:pos+2] == "RD" || first[pos:pos+2] == "EC" || first[pos:pos+2] == "ED"):
 		pos += 2
 	case pos < len(first) && (first[pos] == 'C' || first[pos] == 'D'):
 		pos++

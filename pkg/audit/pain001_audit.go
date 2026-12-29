@@ -891,8 +891,15 @@ type painUTF16Reader struct {
 }
 
 func (u *painUTF16Reader) Read(p []byte) (int, error) {
-	if len(u.out) == 0 {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	for len(u.out) == 0 {
 		if u.eof {
+			if len(u.buf) > 0 {
+				u.buf = nil
+				return 0, io.ErrUnexpectedEOF
+			}
 			return 0, io.EOF
 		}
 		var tmp [4096]byte
@@ -903,7 +910,9 @@ func (u *painUTF16Reader) Read(p []byte) (int, error) {
 		if err == io.EOF {
 			u.eof = true
 		}
-		u.buf = append(u.buf, tmp[:n]...)
+		if n > 0 {
+			u.buf = append(u.buf, tmp[:n]...)
+		}
 		even := len(u.buf) &^ 1
 		if even >= 2 && !u.eof {
 			var last uint16
@@ -931,8 +940,17 @@ func (u *painUTF16Reader) Read(p []byte) (int, error) {
 			copy(u.buf, u.buf[even:])
 			u.buf = u.buf[:len(u.buf)-even]
 		}
-		if len(u.out) == 0 && u.eof {
-			return 0, io.EOF
+		if len(u.out) == 0 {
+			if u.eof {
+				if len(u.buf) > 0 {
+					u.buf = nil
+					return 0, io.ErrUnexpectedEOF
+				}
+				return 0, io.EOF
+			}
+			if n == 0 && err == nil {
+				return 0, io.ErrNoProgress
+			}
 		}
 	}
 	copied := copy(p, u.out)
