@@ -157,8 +157,8 @@ func TestBAI2AuditHelpersAndBoundaries(t *testing.T) {
 	for _, c := range repM.Checks {
 		if c.Scope == "file" {
 			foundFile = true
-			if c.Currency != "MIXED" && c.Currency != "" {
-				// exact match check for multi-currency file control
+			if c.Currency != "" || c.Expected != "300" || !c.Matched {
+				t.Fatalf("expected multi-currency file check Currency=\"\", Expected=\"300\", Matched=true; got %+v", c)
 			}
 		}
 	}

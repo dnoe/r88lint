@@ -89,8 +89,10 @@ func TestBAI2AuditKill2Boundaries(t *testing.T) {
 		"99,200,1,6/",
 	}, "\n") + "\n"
 	repR, _ := AuditBAI2Bytes([]byte(rich))
-	if !hasCode(repR, "BAI2_INVALID_CREATION_DATE") || !hasCode(repR, "BAI2_INVALID_CLOCK") && !hasCode(repR, "BAI2_INVALID_CREATION_TIME") {
-		// Still asserts specific issues present below.
+	for _, wantCode := range []string{"BAI2_INVALID_DATE", "BAI2_INVALID_TIME", "BAI2_INVALID_CURRENCY"} {
+		if !hasCode(repR, wantCode) {
+			t.Fatalf("expected %s in rich BAI2 errors, got %+v", wantCode, repR.Errors)
+		}
 	}
 	if len(repR.Errors) < 3 {
 		t.Fatalf("expected >=3 errors in rich BAI2, got %+v", repR.Errors)
